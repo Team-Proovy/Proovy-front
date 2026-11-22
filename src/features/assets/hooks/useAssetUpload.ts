@@ -1,11 +1,15 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { UploadUrlRequest } from "../types/asset";
+import type { AssetPurpose, UploadUrlRequest } from "../types/asset";
 import { getUploadUrl, uploadToS3, confirmUpload } from "../api/assetApi";
 import { noteKeys } from "@/features/notes/hooks/useNotes";
 import { assetKeys } from "@/features/storage/hooks/useAssets";
 import { resolveUploadMimeType } from "../utils/fileValidation";
 import { summarizeUploadError } from "../utils/uploadErrorMessage";
+
+export interface UploadAssetOptions {
+  purpose?: AssetPurpose;
+}
 
 export const useAssetUpload = () => {
   const queryClient = useQueryClient();
@@ -13,7 +17,12 @@ export const useAssetUpload = () => {
   const [progress, setProgress] = useState(0); // 업로드 진해률(퍼센트로 나타남)
 
   // 파일을 업로드 시키는 함수!
-  const uploadAsset = async (noteId: number, file: File) => {
+  const uploadAsset = async (
+    noteId: number,
+    file: File,
+    options?: UploadAssetOptions,
+  ) => {
+    const purpose: AssetPurpose = options?.purpose ?? "NOTE_ASSET";
     setIsUploading(true);
     setProgress(0);
 
@@ -28,6 +37,7 @@ export const useAssetUpload = () => {
         fileName: file.name,
         mimeType,
         fileSize: file.size,
+        purpose,
       };
 
       // 1. Presigned URL 발급 API 호출
@@ -43,22 +53,23 @@ export const useAssetUpload = () => {
       const confirmResponse = await confirmUpload(assetId);
       console.log("✅ 업로드 확정 완료:", {
         assetId,
+        purpose: confirmResponse.result.purpose ?? purpose,
         fileName: confirmResponse.result.fileName,
         ocrStatus: confirmResponse.result.ocrStatus,
         thumbnailUrl: confirmResponse.result.thumbnailUrl,
       });
 
-      // 쿼리 즉시 갱신 (invalidate가 아닌 refetch 사용)
-      await Promise.all([
-        queryClient.refetchQueries({
-          queryKey: noteKeys.detail(String(noteId)),
-        }),
-        queryClient.refetchQueries({
-          queryKey: assetKeys.storage,
-        }),
-      ]);
-
-      console.log("✅ 쿼리 갱신 완료");
+      // NOTE_ASSET만 보관함/노트 자산 목록에 노출되므로 TURN_ATTACHMENT는 보관함 쿼리를 갱신하지 않는다.
+      if (purpose !== "TURN_ATTACHMENT") {
+        await Promise.all([
+          queryClient.refetchQueries({
+            queryKey: noteKeys.detail(String(noteId)),
+          }),
+          queryClient.refetchQueries({
+            queryKey: assetKeys.storage,
+          }),
+        ]);
+      }
 
       // 4. 업로드 성공 후 반환
       return confirmResponse.result;

@@ -8,6 +8,7 @@ import {
   deleteAssetsBulk,
   getStorageUsage,
 } from "../api/assets_api";
+import type { AssetPurpose } from "@/features/assets/types/asset";
 import type { UploadUrlRequest, StorageResponse } from "../api/assets_types";
 import { resolveUploadMimeType } from "@/features/assets/utils/fileValidation";
 
@@ -113,10 +114,12 @@ export const useUploadAsset = () => {
     mutationFn: async ({
       noteId,
       file,
+      purpose = "NOTE_ASSET",
       onProgress,
     }: {
       noteId: number;
       file: File;
+      purpose?: AssetPurpose;
       onProgress?: (progress: number) => void;
     }) => {
       const mimeType = resolveUploadMimeType(file);
@@ -130,6 +133,7 @@ export const useUploadAsset = () => {
         fileName: file.name,
         mimeType,
         fileSize: file.size,
+        purpose,
       };
       const urlResponse = await getUploadUrl(requestParams);
       const { uploadUrl, assetId } = urlResponse.result;
@@ -141,9 +145,11 @@ export const useUploadAsset = () => {
       const confirmResponse = await confirmUpload(assetId);
       return confirmResponse.result;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: assetKeys.all });
-      queryClient.invalidateQueries({ queryKey: assetKeys.storage });
+    onSuccess: (_, variables) => {
+      if (variables.purpose !== "TURN_ATTACHMENT") {
+        queryClient.invalidateQueries({ queryKey: assetKeys.all });
+        queryClient.invalidateQueries({ queryKey: assetKeys.storage });
+      }
     },
   });
 };

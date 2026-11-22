@@ -1,16 +1,12 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import {
-  isValidFileType,
+  validateFileAgainstPolicy,
+  resolveUploadMimeType,
   formatFileSize,
   getFileTypeLabel,
   getFileIconColor,
 } from "@/features/assets/utils/fileValidation";
-import { useAuthStore } from "@/features/auth/store/auth_store";
-import {
-  PLAN_DETAILS,
-  normalizePlanType,
-} from "@/features/subscription/types/plan_types";
-import { parseSize } from "@/shared/utils/file-utils";
+import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
 import { showErrorToast } from "@/shared/lib/toast";
 
 // 파일 표시 유틸 re-export (기존 import 경로 호환)
@@ -69,8 +65,7 @@ export const useAttachments = (): UseAttachmentsReturn => {
     attachmentsRef.current = attachments;
   }, [attachments]);
   const [isDragOver, setIsDragOver] = useState(false);
-  /* user store access */
-  const { user } = useAuthStore();
+  const policy = useUploadPolicy();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragCounterRef = useRef(0);
 
@@ -82,59 +77,91 @@ export const useAttachments = (): UseAttachmentsReturn => {
   /** 파일 추가 (클립 버튼 또는 드래그앤드롭) */
   const addFiles = useCallback(
     (files: FileList | File[]) => {
-      const userPlan = normalizePlanType(user?.plan);
-      const maxUploadSizeStr = PLAN_DETAILS[userPlan].maxUploadSize;
-      const maxSizeBytes = parseSize(maxUploadSizeStr);
+      const maxPerTurn = policy.turnAttachment.maxAttachmentsPerTurn;
+      const remainingSlots = Math.max(
+        0,
+        maxPerTurn - attachmentsRef.current.length,
+      );
+      if (remainingSlots === 0) {
+        showErrorToast(
+          `턴당 최대 ${maxPerTurn}개의 파일만 첨부할 수 있습니다.`,
+        );
+        return;
+      }
 
-      const validFiles = Array.from(files).filter((file) => {
-        // 1. 형식 체크
-        if (!isValidFileType(file)) {
-          showErrorToast("허용되지 않은 파일 형식입니다.");
-          return false;
+      const incoming = Array.from(files);
+      const validFiles: File[] = [];
+      let limitExceeded = false;
+
+      for (const file of incoming) {
+        if (validFiles.length >= remainingSlots) {
+          limitExceeded = true;
+          break;
         }
-
-        // 2. 용량 체크 (플랜 기반)
-        if (file.size > maxSizeBytes) {
-          showErrorToast(
-            `파일 크기가 너무 큽니다. ${userPlan} 플랜의 최대 업로드 크기는 ${maxUploadSizeStr}입니다.`,
-          );
-          return false;
+        const check = validateFileAgainstPolicy(file, policy);
+        if (!check.valid) {
+          showErrorToast(check.message);
+          continue;
         }
+        validFiles.push(file);
+      }
 
-        return true;
-      });
+      if (limitExceeded) {
+        showErrorToast(
+          `턴당 최대 ${maxPerTurn}개의 파일만 첨부할 수 있습니다.`,
+        );
+      }
+
+      if (validFiles.length === 0) return;
 
       const newAttachments: Attachment[] = validFiles.map((file) => {
-        const isImage = file.type.startsWith("image/");
+        const mimeType = resolveUploadMimeType(file) ?? file.type;
+        const isImage = mimeType.startsWith("image/");
         return {
           id: generateId(),
           type: "file" as AttachmentType,
           name: file.name,
           size: file.size,
-          mimeType: file.type,
+          mimeType,
           previewUrl: isImage ? URL.createObjectURL(file) : undefined,
           file,
         };
       });
       setAttachments((prev) => [...prev, ...newAttachments]);
     },
-    [user],
+    [policy],
   );
 
   /** 캔버스 이미지 추가 */
-  const addCanvasImage = useCallback((blob: Blob) => {
-    const url = URL.createObjectURL(blob);
-    const attachment: Attachment = {
-      id: generateId(),
-      type: "canvas",
-      name: `캔버스 드로잉`,
-      size: blob.size,
-      mimeType: "canvas/drawing",
-      previewUrl: url,
-      blob,
-    };
-    setAttachments((prev) => [...prev, attachment]);
-  }, []);
+  const addCanvasImage = useCallback(
+    (blob: Blob) => {
+      const maxPerTurn = policy.turnAttachment.maxAttachmentsPerTurn;
+      if (attachmentsRef.current.length >= maxPerTurn) {
+        showErrorToast(
+          `턴당 최대 ${maxPerTurn}개의 파일만 첨부할 수 있습니다.`,
+        );
+        return;
+      }
+      if (blob.size > policy.image.maxFileSizeBytes) {
+        showErrorToast(
+          `이미지 파일 크기는 최대 ${policy.image.maxFileSizeMb}MB까지 업로드 가능합니다.`,
+        );
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const attachment: Attachment = {
+        id: generateId(),
+        type: "canvas",
+        name: `캔버스 드로잉`,
+        size: blob.size,
+        mimeType: "canvas/drawing",
+        previewUrl: url,
+        blob,
+      };
+      setAttachments((prev) => [...prev, attachment]);
+    },
+    [policy],
+  );
 
   /** 첨부 삭제 */
   const removeAttachment = useCallback((id: string) => {
@@ -224,7 +251,7 @@ export const useAttachments = (): UseAttachmentsReturn => {
       // addFiles 내부에서 유효성 검사 수행
       addFiles(files);
     },
-    [addFiles, user],
+    [addFiles],
   );
 
   const dragHandlers = {

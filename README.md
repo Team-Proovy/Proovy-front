@@ -248,8 +248,6 @@ VITE_NAVER_CLIENT_ID=local-placeholder
 VITE_NAVER_REDIRECT_URI=http://localhost:5173/oauth/naver/callback
 # Node가 localhost를 ::1로 먼저 풀어도 연결되게 IPv4로 적는다
 DEV_API_PROXY_TARGET=http://127.0.0.1:8080
-# (선택) 로컬 photo stack에서 2.18 단일 사진 Note Asset fallback을 켤 때만 true
-VITE_ENABLE_LOCAL_PHOTO_FALLBACK=true
 ```
 
 ```bash

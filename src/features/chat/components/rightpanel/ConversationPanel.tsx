@@ -4,7 +4,10 @@ import { ChatInput } from "@/features/editor/components/ChatInput";
 import type { ChatSendData } from "@/features/editor/components/ChatInput";
 import type { Attachment } from "@/features/editor/hooks/useAttachments";
 import { useAssetUpload } from "@/features/assets/hooks/useAssetUpload";
+import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
+import { validateFileAgainstPolicy } from "@/features/assets/utils/fileValidation";
 import { resolveUploadErrorMessage } from "@/features/assets/utils/uploadErrorMessage";
+import { isUuid } from "@/features/run/api";
 import { useStorageStore } from "@/features/storage/store/useStorageStore";
 import { showErrorToast } from "@/shared/lib/toast";
 import {
@@ -76,6 +79,7 @@ export const ConversationPanel = ({
   const viewerPage = useStorageStore((s) => s.viewerPage);
   const viewerReady = useStorageStore((s) => s.viewerReady);
   const { uploadAsset } = useAssetUpload();
+  const policy = useUploadPolicy();
   const blockedSeconds = useRetryCountdown(composer.blockedUntil);
   const activeNoteRef = useRef<number | null>(noteNumber);
 
@@ -91,21 +95,8 @@ export const ConversationPanel = ({
       noteNumber != null && Number.isInteger(noteNumber) && noteNumber > 0
         ? noteNumber
         : null;
-    const allowLocalPhotoFallback =
-      import.meta.env.VITE_ENABLE_LOCAL_PHOTO_FALLBACK === "true";
-    const uploadableFile =
-      allowLocalPhotoFallback &&
-      data.attachments.length === 1 &&
-      data.mentionedAssetIds.length === 0 &&
-      data.mentionedToolCodes.length === 0 &&
-      validNoteId !== null
-        ? toUploadableFile(data.attachments[0])
-        : null;
     const unsupported =
-      data.mentionedAssetIds.length > 0 ||
-      data.mentionedToolCodes.length > 0 ||
-      data.attachments.length > 1 ||
-      (data.attachments.length === 1 && uploadableFile === null);
+      data.mentionedAssetIds.length > 0 || data.mentionedToolCodes.length > 0;
 
     if (unsupported) {
       return send({
@@ -115,25 +106,56 @@ export const ConversationPanel = ({
       });
     }
 
-    if (uploadableFile && validNoteId !== null) {
-      let uploadedAssetId: number;
+    const attachmentIds: string[] = [];
+    if (data.attachments.length > 0) {
+      const maxPerTurn = policy.turnAttachment.maxAttachmentsPerTurn;
+      if (data.attachments.length > maxPerTurn) {
+        showErrorToast(
+          `턴당 최대 ${maxPerTurn}개의 파일만 첨부할 수 있습니다.`,
+        );
+        return false;
+      }
+
+      if (validNoteId === null) {
+        showErrorToast(
+          "노트 정보를 찾을 수 없습니다. 페이지를 새로고침 해주세요.",
+        );
+        return false;
+      }
+
+      const filesToUpload: File[] = [];
+      for (const attachment of data.attachments) {
+        const file = toUploadableFile(attachment);
+        if (!file) {
+          showErrorToast("첨부 파일을 처리할 수 없습니다.");
+          return false;
+        }
+        const check = validateFileAgainstPolicy(file, policy);
+        if (!check.valid) {
+          showErrorToast(check.message);
+          return false;
+        }
+        filesToUpload.push(file);
+      }
+
       try {
-        const uploaded = await uploadAsset(validNoteId, uploadableFile);
-        uploadedAssetId = uploaded.assetId;
+        for (const file of filesToUpload) {
+          const uploaded = await uploadAsset(validNoteId, file, {
+            purpose: "TURN_ATTACHMENT",
+          });
+          if (activeNoteRef.current !== validNoteId) {
+            return false;
+          }
+          if (uploaded.attachmentId && isUuid(uploaded.attachmentId)) {
+            attachmentIds.push(uploaded.attachmentId);
+          }
+        }
       } catch (error) {
         if (activeNoteRef.current === validNoteId) {
           showErrorToast(resolveUploadErrorMessage(error));
         }
         return false;
       }
-      if (activeNoteRef.current !== validNoteId) {
-        return false;
-      }
-      return send({
-        text: data.message,
-        latex: data.latex ?? null,
-        viewerFocus: { noteAssetId: String(uploadedAssetId), page: 1 },
-      });
     }
 
     const isStorageTab = searchParams.get("panel") === "storage";
@@ -148,6 +170,7 @@ export const ConversationPanel = ({
     return send({
       text: data.message,
       latex: data.latex ?? null,
+      ...(attachmentIds.length > 0 && { turnAttachmentIds: attachmentIds }),
       ...(viewerMatches && {
         viewerFocus: {
           noteAssetId: String(storeAssetId),

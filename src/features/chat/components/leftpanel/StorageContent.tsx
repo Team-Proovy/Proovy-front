@@ -17,9 +17,10 @@ import {
   summarizeUploadError,
 } from "@/features/assets/utils/uploadErrorMessage";
 import {
-  isValidFileType,
+  validateFileAgainstPolicy,
   FILE_ACCEPT,
 } from "@/features/assets/utils/fileValidation";
+import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
 import { showErrorToast } from "@/shared/lib/toast";
 
@@ -74,6 +75,7 @@ export const StorageContent = ({
     refetchInterval: hasProcessingAssets ? 2000 : false, // 2초로 단축
   });
   const { uploadAsset } = useAssetUpload();
+  const policy = useUploadPolicy();
   const [isUploading, setIsUploading] = useState(false);
 
   // OCR 처리 중인 에셋이 있으면 폴링 활성화
@@ -93,11 +95,15 @@ export const StorageContent = ({
     }
   }, [noteDetail, hasProcessingAssets, refetch]);
 
-  // BOX 파일 목록 (업로드된 자산)
+  // BOX 파일 목록 (업로드된 Note Asset만 표시, TURN_ATTACHMENT 제외)
   const boxFiles = useMemo<StorageFile[]>(() => {
     if (!noteDetail?.assets) return [];
     return noteDetail.assets.flatMap((asset) => {
-      if (!asset || typeof asset.assetId !== "number") {
+      if (
+        !asset ||
+        typeof asset.assetId !== "number" ||
+        (asset as { purpose?: string }).purpose === "TURN_ATTACHMENT"
+      ) {
         return [];
       }
 
@@ -207,12 +213,13 @@ export const StorageContent = ({
   /* user duplicated declaration removed */
   const { setViewerFileId } = useStorageStore();
 
-  // 파일 업로드 핸들러
+  // 파일 업로드 핸들러 (좌측 보관함 업로드 = NOTE_ASSET)
   const handleFileSelect = async (file: File) => {
     if (!file) return;
 
-    if (!isValidFileType(file)) {
-      showErrorToast("PDF 또는 이미지 파일만 업로드 가능합니다.");
+    const check = validateFileAgainstPolicy(file, policy);
+    if (!check.valid) {
+      showErrorToast(check.message);
       return;
     }
 
@@ -236,7 +243,7 @@ export const StorageContent = ({
         return;
       }
 
-      const result = await uploadAsset(parsed, file);
+      const result = await uploadAsset(parsed, file, { purpose: "NOTE_ASSET" });
 
       if (result?.assetId) {
         // 업로드 성공 시 쿼리 갱신
@@ -276,8 +283,8 @@ export const StorageContent = ({
     onTabChange("viewer", fileId);
   };
 
-  // 노트별 용량 제한은 512MB 고정
-  const totalLimitMB = 512;
+  // 노트별 용량 제한 (정책 기반, 기본 512MB)
+  const totalLimitMB = Math.round(policy.noteStorageLimitBytes / 1024 / 1024);
 
   const usedBytes =
     noteDetail?.assets?.reduce(

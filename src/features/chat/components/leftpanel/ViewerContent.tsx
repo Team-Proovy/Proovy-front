@@ -10,7 +10,11 @@ import {
   summarizeUploadError,
 } from "@/features/assets/utils/uploadErrorMessage";
 import { useStorageStore } from "@/features/storage/store/useStorageStore";
-import { FILE_ACCEPT } from "@/features/assets/utils/fileValidation";
+import {
+  FILE_ACCEPT,
+  validateFileAgainstPolicy,
+} from "@/features/assets/utils/fileValidation";
+import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
 
 import { ViewerUploadCard } from "@/pages/components/ViewerUploadCard";
 import { FileRenderer } from "./FileRenderer";
@@ -34,16 +38,15 @@ export const ViewerContent = ({ noteId, fileId }: ViewerContentProps) => {
   const [, setSearchParams] = useSearchParams();
   const { setViewerFileId } = useStorageStore();
   const { uploadAsset } = useAssetUpload();
+  const policy = useUploadPolicy();
 
-  // 파일 선택/드롭 핸들러
+  // 파일 선택/드롭 핸들러 (뷰어 업로드 = NOTE_ASSET)
   const handleFileSelect = async (file: File) => {
     if (!file) return;
 
-    const isValidType =
-      file.type === "application/pdf" || file.type.startsWith("image/");
-
-    if (!isValidType) {
-      showErrorToast("PDF 또는 이미지 파일만 업로드 가능합니다.");
+    const check = validateFileAgainstPolicy(file, policy);
+    if (!check.valid) {
+      showErrorToast(check.message);
       return;
     }
 
@@ -56,7 +59,7 @@ export const ViewerContent = ({ noteId, fileId }: ViewerContentProps) => {
         return;
       }
 
-      const result = await uploadAsset(parsed, file);
+      const result = await uploadAsset(parsed, file, { purpose: "NOTE_ASSET" });
 
       if (result?.assetId) {
         setViewerFileId(result.assetId);

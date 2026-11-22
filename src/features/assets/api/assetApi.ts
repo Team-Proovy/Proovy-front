@@ -1,6 +1,7 @@
 import axios from "axios";
 import apiClient from "@/shared/api/client";
 import type {
+  UploadPolicyResponse,
   UploadUrlRequest,
   UploadUrlResponse,
   ConfirmUploadResponse,
@@ -22,6 +23,14 @@ export const getStorageInfo = async (
   const response = await apiClient.get<StorageResponse>("/api/storage", {
     params: { keyword },
   });
+  return response.data;
+};
+
+// 업로드 정책 조회 (인증 불필요)
+export const getUploadPolicy = async (): Promise<UploadPolicyResponse> => {
+  const response = await apiClient.get<UploadPolicyResponse>(
+    "/api/assets/upload-policy",
+  );
   return response.data;
 };
 

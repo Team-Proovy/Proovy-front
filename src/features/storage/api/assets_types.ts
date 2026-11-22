@@ -1,3 +1,5 @@
+import type { AssetPurpose } from "@/features/assets/types/asset";
+
 // ============================================================
 // 요청 (Request) 타입
 // ============================================================
@@ -7,8 +9,10 @@ export interface UploadUrlRequest {
   noteId: number;
   fileName: string;
   mimeType: string;
-  /** 파일 크기 (bytes), 최대 31,457,280 (30MB) */
+  /** 파일 크기 (bytes) */
   fileSize: number;
+  /** 업로드 용도 (미지정 시 Server 기본 NOTE_ASSET) */
+  purpose?: AssetPurpose;
 }
 
 /** 자산 일괄 삭제 요청 */
@@ -26,11 +30,13 @@ export interface UploadUrlResponse {
   assetId: number;
   uploadUrl: string;
   expiresAt: string;
+  purpose?: AssetPurpose;
 }
 
 /** 업로드 확인 응답 */
 export interface UploadConfirmResponse {
   assetId: number;
+  purpose?: AssetPurpose;
   fileName: string;
   fileSize: number;
   mimeType: string;

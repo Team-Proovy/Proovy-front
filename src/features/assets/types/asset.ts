@@ -13,6 +13,32 @@ export interface OcrText {
   model: string; // 사용된 OCR 모델명 (예: PaddleOCR-VL)
 }
 
+/** 업로드 자산 용도 */
+export type AssetPurpose = "NOTE_ASSET" | "TURN_ATTACHMENT";
+
+/**
+ * 업로드 정책 응답 데이터 (GET /api/assets/upload-policy)
+ */
+export interface UploadPolicyResponseData {
+  allowedMimeTypes: string[];
+  allowedPurposes: AssetPurpose[];
+  pdf: {
+    maxFileSizeBytes: number;
+    maxFileSizeMb: number;
+    maxPages: number;
+  };
+  image: {
+    maxFileSizeBytes: number;
+    maxFileSizeMb: number;
+    maxDimensionPx: number;
+    maxPixels: number;
+  };
+  turnAttachment: {
+    maxAttachmentsPerTurn: number;
+  };
+  noteStorageLimitBytes: number;
+}
+
 /**
  * 1. Presigned URL 발급 요청 데이터 (업로드용)
  */
@@ -20,7 +46,8 @@ export interface UploadUrlRequest {
   noteId: number; // 파일이 속할 노트 ID
   fileName: string; // 파일명 (확장자 포함)
   mimeType: string; // MIME 타입
-  fileSize: number; // 파일 크기 (1 이상 30MB 이하)
+  fileSize: number; // 파일 크기 (bytes)
+  purpose?: AssetPurpose; // 업로드 용도 (미지정 시 Server 기본 NOTE_ASSET)
 }
 
 /**
@@ -30,6 +57,7 @@ export interface UploadUrlResponseData {
   assetId: number; // 업로드 완료 확인 시 사용될 ID
   uploadUrl: string; // S3 직접 업로드를 위한 URL
   expiresAt: string; // URL 만료 시각
+  purpose?: AssetPurpose; // 업로드 용도
 }
 
 /**
@@ -39,6 +67,8 @@ export interface UploadUrlResponseData {
 export interface AssetDetailResponseData {
   assetId: number; // 자산 고유 ID
   noteId?: number; // 소속 노트 ID
+  purpose?: AssetPurpose; // 업로드 용도
+  attachmentId?: string; // 턴 첨부 UUID (있는 경우)
   source: "upload" | "ai_generated"; // 파일 출처
   fileName: string; // 파일명
   fileSize: number; // 파일 크기 (bytes)
@@ -103,6 +133,7 @@ export interface DownloadUrlResponseData {
 }
 
 // 공통 API 응답 타입
+export type UploadPolicyResponse = ApiResponse<UploadPolicyResponseData>;
 export type UploadUrlResponse = ApiResponse<UploadUrlResponseData>;
 export type ConfirmUploadResponse = ApiResponse<AssetDetailResponseData>;
 export type AssetDetailResponse = ApiResponse<AssetDetailResponseData>;

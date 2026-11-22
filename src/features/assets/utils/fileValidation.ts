@@ -1,3 +1,5 @@
+import type { UploadPolicyResponseData } from "../types/asset";
+
 /** 업로드 허용 MIME 타입 */
 export const ALLOWED_MIME_TYPES = [
   "application/pdf",
@@ -16,34 +18,96 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   webp: "image/webp",
 };
 
-/** 최대 파일 크기: 100MB (Pro 플랜 기준) */
-export const MAX_FILE_SIZE = 100 * 1024 * 1024;
+/**
+ * Server `GET /api/assets/upload-policy` 조회 전/실패 시 사용하는 단일 기준 기본 정책.
+ * 플랜별 차등 없이 형식별 단일 한도(PDF 20MB·100쪽, 이미지 15MB)를 적용한다.
+ */
+export const DEFAULT_UPLOAD_POLICY: UploadPolicyResponseData = {
+  allowedMimeTypes: [...ALLOWED_MIME_TYPES],
+  allowedPurposes: ["NOTE_ASSET", "TURN_ATTACHMENT"],
+  pdf: {
+    maxFileSizeBytes: 20 * 1024 * 1024,
+    maxFileSizeMb: 20,
+    maxPages: 100,
+  },
+  image: {
+    maxFileSizeBytes: 15 * 1024 * 1024,
+    maxFileSizeMb: 15,
+    maxDimensionPx: 16384,
+    maxPixels: 40_000_000,
+  },
+  turnAttachment: {
+    maxAttachmentsPerTurn: 10,
+  },
+  noteStorageLimitBytes: 512 * 1024 * 1024,
+};
 
 /** <input accept>에 쓸 수 있는 문자열 */
 export const FILE_ACCEPT = ALLOWED_EXTENSIONS.join(",");
 
 /**
- * 파일이 허용된 형식/크기인지 boolean 반환 (UI 필터링용)
- * - 드래그앤드롭, 첨부 전 검증 등에 사용
- */
-/**
  * 파일 형식이 허용된 확장자/MIME인지 검사 (크기 제외)
  */
-export const isValidFileType = (file: File): boolean => {
-  if (file.type && ALLOWED_MIME_TYPES.includes(file.type)) return true;
-  const ext = file.name.toLowerCase().split(".").pop();
-  return ext ? ALLOWED_EXTENSIONS.includes(`.${ext}`) : false;
+export const isValidFileType = (
+  file: File,
+  allowedMimeTypes: readonly string[] = ALLOWED_MIME_TYPES,
+): boolean => {
+  const resolved = resolveUploadMimeType(file);
+  return resolved !== null && allowedMimeTypes.includes(resolved);
+};
+
+export type FilePolicyValidationResult =
+  | { valid: true; mimeType: string }
+  | { valid: false; message: string };
+
+/**
+ * Server 업로드 정책(형식·형식별 크기·파일명 길이) 기준으로 파일을 사전 검사한다.
+ * 최종 검증은 Server가 소유한다.
+ */
+export const validateFileAgainstPolicy = (
+  file: File,
+  policy: UploadPolicyResponseData = DEFAULT_UPLOAD_POLICY,
+): FilePolicyValidationResult => {
+  const mimeType = resolveUploadMimeType(file);
+  if (!mimeType || !policy.allowedMimeTypes.includes(mimeType)) {
+    return {
+      valid: false,
+      message:
+        "지원하지 않는 파일 형식입니다. PDF, PNG, JPEG, WEBP 파일만 업로드 가능합니다.",
+    };
+  }
+
+  if (file.name.length < 2) {
+    return {
+      valid: false,
+      message: "파일명은 최소 2자 이상이어야 합니다.",
+    };
+  }
+
+  if (mimeType === "application/pdf") {
+    if (file.size > policy.pdf.maxFileSizeBytes) {
+      return {
+        valid: false,
+        message: `PDF 파일 크기는 최대 ${policy.pdf.maxFileSizeMb}MB까지 업로드 가능합니다.`,
+      };
+    }
+  } else if (file.size > policy.image.maxFileSizeBytes) {
+    return {
+      valid: false,
+      message: `이미지 파일 크기는 최대 ${policy.image.maxFileSizeMb}MB까지 업로드 가능합니다.`,
+    };
+  }
+
+  return { valid: true, mimeType };
 };
 
 /**
  * 파일이 허용된 형식/크기인지 boolean 반환 (UI 필터링용)
- * - 드래그앤드롭, 첨부 전 검증 등에 사용
- * - @deprecated: Use isValidFileType() && check size manually for plan-based limits
  */
-export const isFileAllowed = (file: File): boolean => {
-  if (file.size > MAX_FILE_SIZE) return false;
-  return isValidFileType(file);
-};
+export const isFileAllowed = (
+  file: File,
+  policy: UploadPolicyResponseData = DEFAULT_UPLOAD_POLICY,
+): boolean => validateFileAgainstPolicy(file, policy).valid;
 
 /**
  * 업로드에 사용할 MIME 타입 결정
@@ -63,26 +127,22 @@ export const resolveUploadMimeType = (file: File): string | null => {
  * 파일 유효성 검증 (업로드 API 호출 전 사용)
  * - 실패 시 Error throw
  */
-export const validateFile = (file: File) => {
-  // 1. 파일 크기 체크
-  if (file.size > MAX_FILE_SIZE) {
-    throw new Error("파일 크기가 100MB를 초과합니다.");
+export const validateFile = (
+  file: File,
+  policy: UploadPolicyResponseData = DEFAULT_UPLOAD_POLICY,
+) => {
+  const result = validateFileAgainstPolicy(file, policy);
+  if (!result.valid) {
+    throw new Error(result.message);
   }
-
-  // 2. 파일 형식 체크 (MIME → 확장자 폴백)
-  if (!resolveUploadMimeType(file)) {
-    throw new Error(
-      "지원하지 않는 파일 형식입니다. PDF, PNG, JPEG, WEBP 파일만 업로드 가능합니다.",
-    );
-  }
-
-  // 3. 파일명 길이 체크
-  if (file.name.length < 2) {
-    throw new Error("파일명은 최소 2자 이상이어야 합니다.");
-  }
-
   return true;
 };
+
+/** 업로드 정책 안내 문구 포맷 */
+export const formatUploadPolicyHint = (
+  policy: UploadPolicyResponseData = DEFAULT_UPLOAD_POLICY,
+): string =>
+  `PDF 최대 ${policy.pdf.maxFileSizeMb}MB(${policy.pdf.maxPages}쪽) · 이미지 최대 ${policy.image.maxFileSizeMb}MB`;
 
 // ============================================================
 // 파일 표시 유틸 (포맷, 라벨, 색상)
