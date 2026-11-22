@@ -160,6 +160,10 @@ export const useNoteConversation = (noteId: NoteId) => {
   const sentAttachmentsByRequestRef = useRef<Map<Uuid, Attachment[]>>(
     new Map(),
   );
+  const [acceptedAttachmentIds, setAcceptedAttachmentIds] = useState<{
+    requestId: Uuid;
+    ids: string[];
+  } | null>(null);
 
   // 세션의 run을 화면 목록에 남긴다(새 질문으로 세션 run이 바뀌어도 앞 run의 결과는 그대로 보인다).
   const currentRun = snapshot.run;
@@ -270,18 +274,32 @@ export const useNoteConversation = (noteId: NoteId) => {
   }, [registry, noteId, session, historyAttempt]);
 
   // 접수(run.created)와 terminal 뒤 잔액·프로필·노트 제목·목록을 다시 읽는다(차감·제목은 Server가 한다).
+  // 단, 본인 전송(origin === "send")이 접수된 경우에만 해당 requestId의 첨부 캐시를 소비 처리한다(409 타인 run 제외).
   const runId = snapshot.run.runId;
+  const acceptedRequestId =
+    snapshot.origin === "send" && runId !== null
+      ? snapshot.run.identity.requestId
+      : null;
   const isTerminal = selectIsTerminal(snapshot.run);
   useEffect(() => {
     if (runId === null) return;
-    sentAttachmentsByRequestRef.current.clear();
+    if (acceptedRequestId !== null) {
+      const sentAtts = sentAttachmentsByRequestRef.current.get(acceptedRequestId);
+      if (sentAtts) {
+        setAcceptedAttachmentIds({
+          requestId: acceptedRequestId,
+          ids: sentAtts.map((a) => a.id),
+        });
+        sentAttachmentsByRequestRef.current.delete(acceptedRequestId);
+      }
+    }
     void queryClient.invalidateQueries({ queryKey: creditKeys.all });
     void queryClient.invalidateQueries({ queryKey: userKeys.profile() });
     void queryClient.invalidateQueries({
       queryKey: [...noteKeys.all, "detail", noteId],
     });
     void queryClient.invalidateQueries({ queryKey: noteKeys.lists() });
-  }, [queryClient, noteId, runId, isTerminal]);
+  }, [queryClient, noteId, runId, acceptedRequestId, isTerminal]);
 
   const retryHistory = useCallback(() => {
     setHistory({ status: "loading" });
@@ -413,6 +431,7 @@ export const useNoteConversation = (noteId: NoteId) => {
     reconnect,
     draftRestore,
     restoreDraft,
+    acceptedAttachmentIds,
     snapshot,
   };
 };

@@ -44,6 +44,87 @@ export const DEFAULT_UPLOAD_POLICY: UploadPolicyResponseData = {
   noteStorageLimitBytes: 512 * 1024 * 1024,
 };
 
+const isPositiveFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0;
+
+/**
+ * Server `GET /api/assets/upload-policy` 응답을 안전한 단일 정책 객체로 정규화한다.
+ * 누락되거나 비정상적인 필드는 `DEFAULT_UPLOAD_POLICY` 값으로 폴백한다.
+ */
+export const normalizeUploadPolicy = (
+  raw?: Partial<UploadPolicyResponseData> | null,
+): UploadPolicyResponseData => {
+  if (!raw || typeof raw !== "object") {
+    return DEFAULT_UPLOAD_POLICY;
+  }
+
+  const allowedMimeTypes =
+    Array.isArray(raw.allowedMimeTypes) &&
+    raw.allowedMimeTypes.length > 0 &&
+    raw.allowedMimeTypes.every((item) => typeof item === "string" && item.length > 0)
+      ? raw.allowedMimeTypes
+      : DEFAULT_UPLOAD_POLICY.allowedMimeTypes;
+
+  const allowedPurposes =
+    Array.isArray(raw.allowedPurposes) &&
+    raw.allowedPurposes.length > 0 &&
+    raw.allowedPurposes.every(
+      (item) => item === "NOTE_ASSET" || item === "TURN_ATTACHMENT",
+    )
+      ? raw.allowedPurposes
+      : DEFAULT_UPLOAD_POLICY.allowedPurposes;
+
+  const rawPdf = raw.pdf;
+  const rawImage = raw.image;
+  const rawTurn = raw.turnAttachment;
+
+  return {
+    allowedMimeTypes,
+    allowedPurposes,
+    pdf: {
+      maxFileSizeBytes: isPositiveFiniteNumber(rawPdf?.maxFileSizeBytes)
+        ? rawPdf.maxFileSizeBytes
+        : DEFAULT_UPLOAD_POLICY.pdf.maxFileSizeBytes,
+      maxFileSizeMb: isPositiveFiniteNumber(rawPdf?.maxFileSizeMb)
+        ? rawPdf.maxFileSizeMb
+        : DEFAULT_UPLOAD_POLICY.pdf.maxFileSizeMb,
+      maxPages: isPositiveFiniteNumber(rawPdf?.maxPages)
+        ? rawPdf.maxPages
+        : DEFAULT_UPLOAD_POLICY.pdf.maxPages,
+    },
+    image: {
+      maxFileSizeBytes: isPositiveFiniteNumber(rawImage?.maxFileSizeBytes)
+        ? rawImage.maxFileSizeBytes
+        : DEFAULT_UPLOAD_POLICY.image.maxFileSizeBytes,
+      maxFileSizeMb: isPositiveFiniteNumber(rawImage?.maxFileSizeMb)
+        ? rawImage.maxFileSizeMb
+        : DEFAULT_UPLOAD_POLICY.image.maxFileSizeMb,
+      maxDimensionPx: isPositiveFiniteNumber(rawImage?.maxDimensionPx)
+        ? rawImage.maxDimensionPx
+        : DEFAULT_UPLOAD_POLICY.image.maxDimensionPx,
+      maxPixels: isPositiveFiniteNumber(rawImage?.maxPixels)
+        ? rawImage.maxPixels
+        : DEFAULT_UPLOAD_POLICY.image.maxPixels,
+    },
+    turnAttachment: {
+      maxAttachmentsPerTurn: isPositiveFiniteNumber(
+        rawTurn?.maxAttachmentsPerTurn,
+      )
+        ? rawTurn.maxAttachmentsPerTurn
+        : DEFAULT_UPLOAD_POLICY.turnAttachment.maxAttachmentsPerTurn,
+      maxTotalSizeBytes: isPositiveFiniteNumber(rawTurn?.maxTotalSizeBytes)
+        ? rawTurn.maxTotalSizeBytes
+        : DEFAULT_UPLOAD_POLICY.turnAttachment.maxTotalSizeBytes,
+      maxPdfPages: isPositiveFiniteNumber(rawTurn?.maxPdfPages)
+        ? rawTurn.maxPdfPages
+        : DEFAULT_UPLOAD_POLICY.turnAttachment.maxPdfPages,
+    },
+    noteStorageLimitBytes: isPositiveFiniteNumber(raw.noteStorageLimitBytes)
+      ? raw.noteStorageLimitBytes
+      : DEFAULT_UPLOAD_POLICY.noteStorageLimitBytes,
+  };
+};
+
 /** <input accept>에 쓸 수 있는 문자열 */
 export const FILE_ACCEPT = ALLOWED_EXTENSIONS.join(",");
 
@@ -150,10 +231,11 @@ export const formatUploadPolicyHint = (
 export const formatTurnAttachmentPolicyHint = (
   policy: UploadPolicyResponseData = DEFAULT_UPLOAD_POLICY,
 ): string => {
+  const safe = normalizeUploadPolicy(policy);
   const totalMb = Math.round(
-    policy.turnAttachment.maxTotalSizeBytes / (1024 * 1024),
+    safe.turnAttachment.maxTotalSizeBytes / (1024 * 1024),
   );
-  return `최대 ${policy.turnAttachment.maxAttachmentsPerTurn}개 · 총 ${totalMb}MB · PDF ${policy.turnAttachment.maxPdfPages}쪽`;
+  return `최대 ${safe.turnAttachment.maxAttachmentsPerTurn}개 · 총 ${totalMb}MB · PDF당 최대 ${safe.turnAttachment.maxPdfPages}쪽`;
 };
 
 /** 턴 첨부 목록(개수·개별 한도·합산 바이트) 사전 검사 */

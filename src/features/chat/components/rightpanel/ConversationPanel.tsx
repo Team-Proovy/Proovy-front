@@ -61,6 +61,19 @@ interface ConversationPanelProps {
  * 입력창은 Active Run 동안 draft만 쓰고 정지 버튼을 보인다. CANCELING이면 "중단 중"으로 전송을 막는다.
  */
 const ATTACHMENT_STAGING_TTL_MS = 24 * 60 * 60 * 1000;
+const NON_RECOVERABLE_CONFIRM_CODES = new Set([
+  "ASSET4001",
+  "ASSET4002",
+  "ASSET4005",
+  "ASSET4006",
+  "ASSET4007",
+  "ASSET4031",
+  "ASSET4041",
+  "STORAGE4002",
+  "STORAGE4004",
+  "STORAGE4005",
+  "NOTE4031",
+]);
 
 export const ConversationPanel = ({
   conversation,
@@ -79,6 +92,7 @@ export const ConversationPanel = ({
     reconnect,
     draftRestore,
     restoreDraft,
+    acceptedAttachmentIds,
   } = conversation;
   const [searchParams] = useSearchParams();
   const viewerFileId = useStorageStore((s) => s.viewerFileId);
@@ -100,16 +114,22 @@ export const ConversationPanel = ({
       }
     >
   >(new Map());
+  const issuedAssetsRef = useRef<
+    Map<string, { noteId: number; assetId: number }>
+  >(new Map());
 
   useEffect(() => {
     const confirmedMap = confirmedAttachmentsRef.current;
+    const issuedMap = issuedAssetsRef.current;
     activeNoteRef.current = noteNumber;
     confirmedMap.clear();
+    issuedMap.clear();
     return () => {
       activeNoteRef.current = null;
       uploadAbortRef.current?.abort();
       uploadAbortRef.current = null;
       confirmedMap.clear();
+      issuedMap.clear();
     };
   }, [noteNumber]);
 
@@ -117,15 +137,18 @@ export const ConversationPanel = ({
   useEffect(() => {
     if (draftRestore?.rejectionCode === "RUN4221") {
       confirmedAttachmentsRef.current.clear();
+      issuedAssetsRef.current.clear();
     }
   }, [draftRestore]);
 
-  // run이 정상 접수(run.created)되면 확정 참조 캐시를 비운다.
+  // 본인 전송이 정상 접수(run.created)되면 해당 요청에 포함된 첨부 캐시만 소비 처리한다.
   useEffect(() => {
-    if (conversation.snapshot.run.runId !== null) {
-      confirmedAttachmentsRef.current.clear();
+    if (!acceptedAttachmentIds) return;
+    for (const id of acceptedAttachmentIds.ids) {
+      confirmedAttachmentsRef.current.delete(id);
+      issuedAssetsRef.current.delete(id);
     }
-  }, [conversation.snapshot.run.runId]);
+  }, [acceptedAttachmentIds]);
 
   const handleSend = async (data: ChatSendData): Promise<boolean> => {
     const validNoteId =
@@ -178,6 +201,24 @@ export const ConversationPanel = ({
           confirmedAttachmentsRef.current.delete(cachedId);
         }
       }
+      for (const issuedId of issuedAssetsRef.current.keys()) {
+        if (!activeIds.has(issuedId)) {
+          issuedAssetsRef.current.delete(issuedId);
+        }
+      }
+
+      const checkPdfPageLimit = (totalPages?: number): boolean => {
+        if (
+          totalPages != null &&
+          totalPages > policy.turnAttachment.maxPdfPages
+        ) {
+          showErrorToast(
+            `턴 첨부 PDF는 파일당 최대 ${policy.turnAttachment.maxPdfPages}쪽까지 가능합니다. (${formatTurnAttachmentPolicyHint(policy)})`,
+          );
+          return false;
+        }
+        return true;
+      };
 
       uploadAbortRef.current?.abort();
       const controller = new AbortController();
@@ -194,6 +235,9 @@ export const ConversationPanel = ({
             cached.noteId === validNoteId &&
             Date.now() - cached.confirmedAt < ATTACHMENT_STAGING_TTL_MS
           ) {
+            if (!checkPdfPageLimit(cached.totalPages)) {
+              return false;
+            }
             if (attachmentIds.includes(cached.attachmentId)) {
               showErrorToast("중복된 첨부 파일 참조가 감지되었습니다.");
               return false;
@@ -203,26 +247,42 @@ export const ConversationPanel = ({
           }
           confirmedAttachmentsRef.current.delete(id);
 
-          const uploaded = await uploadAsset(validNoteId, file, {
-            purpose: "TURN_ATTACHMENT",
-            signal: controller.signal,
-          });
+          const issued = issuedAssetsRef.current.get(id);
+          const resumeAssetId =
+            issued && issued.noteId === validNoteId ? issued.assetId : undefined;
+
+          let uploaded;
+          try {
+            uploaded = await uploadAsset(validNoteId, file, {
+              purpose: "TURN_ATTACHMENT",
+              signal: controller.signal,
+              resumeAssetId,
+              onS3Uploaded: (assetId) => {
+                issuedAssetsRef.current.set(id, {
+                  noteId: validNoteId,
+                  assetId,
+                });
+              },
+            });
+          } catch (uploadError) {
+            const errorCode =
+              axios.isAxiosError(uploadError) &&
+              typeof uploadError.response?.data?.code === "string"
+                ? uploadError.response.data.code
+                : undefined;
+            if (errorCode && NON_RECOVERABLE_CONFIRM_CODES.has(errorCode)) {
+              issuedAssetsRef.current.delete(id);
+            }
+            throw uploadError;
+          }
+
           if (controller.signal.aborted || activeNoteRef.current !== validNoteId) {
             return false;
           }
 
           if (uploaded.purpose && uploaded.purpose !== "TURN_ATTACHMENT") {
+            issuedAssetsRef.current.delete(id);
             showErrorToast("첨부 파일 용도가 올바르지 않습니다.");
-            return false;
-          }
-
-          if (
-            uploaded.totalPages != null &&
-            uploaded.totalPages > policy.turnAttachment.maxPdfPages
-          ) {
-            showErrorToast(
-              `턴 첨부 PDF는 최대 ${policy.turnAttachment.maxPdfPages}쪽까지 가능합니다. (${formatTurnAttachmentPolicyHint(policy)})`,
-            );
             return false;
           }
 
@@ -244,6 +304,11 @@ export const ConversationPanel = ({
             totalPages: uploaded.totalPages,
             confirmedAt: Date.now(),
           });
+
+          if (!checkPdfPageLimit(uploaded.totalPages)) {
+            return false;
+          }
+
           attachmentIds.push(refId);
         }
       } catch (error) {

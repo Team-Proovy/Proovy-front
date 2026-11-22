@@ -92,10 +92,12 @@ export const confirmUpload = async (
  */
 export const getAssetDetail = async (
   assetId: number,
+  signal?: AbortSignal,
 ): Promise<AssetDetailResponse> => {
   // Path Parameter 형식: /api/assets/{assetId}
   const response = await apiClient.get<AssetDetailResponse>(
     `/api/assets/${assetId}`,
+    { signal },
   );
   return response.data;
 };

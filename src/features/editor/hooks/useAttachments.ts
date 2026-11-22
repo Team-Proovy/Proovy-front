@@ -212,33 +212,32 @@ export const useAttachments = (): UseAttachmentsReturn => {
     });
   }, []);
 
-  /** 실패 복구용 첨부 재설정 */
+  /** 실패 복구용 첨부 병합 (대기 중 새로 추가한 첨부는 보존하고 ID 기준으로 없는 항목만 앞에 복원) */
   const restoreAttachments = useCallback((nextAttachments: Attachment[]) => {
     setAttachments((prev) => {
-      prev.forEach((item) => {
-        if (item.previewUrl) {
-          URL.revokeObjectURL(item.previewUrl);
-        }
-      });
+      const existingIds = new Set(prev.map((item) => item.id));
+      const toRestore = nextAttachments
+        .filter((attachment) => !existingIds.has(attachment.id))
+        .map((attachment) => {
+          let previewUrl: string | undefined;
 
-      return nextAttachments.map((attachment) => {
-        let previewUrl: string | undefined;
+          if (attachment.type === "canvas" && attachment.blob) {
+            previewUrl = URL.createObjectURL(attachment.blob);
+          } else if (
+            attachment.mimeType.startsWith("image/") &&
+            attachment.file
+          ) {
+            previewUrl = URL.createObjectURL(attachment.file);
+          }
 
-        if (attachment.type === "canvas" && attachment.blob) {
-          previewUrl = URL.createObjectURL(attachment.blob);
-        } else if (
-          attachment.mimeType.startsWith("image/") &&
-          attachment.file
-        ) {
-          previewUrl = URL.createObjectURL(attachment.file);
-        }
+          return {
+            ...attachment,
+            id: attachment.id || generateId(),
+            previewUrl,
+          };
+        });
 
-        return {
-          ...attachment,
-          id: attachment.id || generateId(),
-          previewUrl,
-        };
-      });
+      return toRestore.length > 0 ? [...toRestore, ...prev] : prev;
     });
   }, []);
 
