@@ -397,6 +397,9 @@ export const assetsHandlers = [
     const response: UploadConfirmResponse = {
       assetId: assetIdNum,
       purpose,
+      ...(purpose === "TURN_ATTACHMENT" && {
+        attachmentId: crypto.randomUUID(),
+      }),
       fileName,
       fileSize,
       mimeType,

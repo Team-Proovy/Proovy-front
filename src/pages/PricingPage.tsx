@@ -12,11 +12,14 @@ import {
   type PlanType,
   normalizePlanType,
 } from "@/features/subscription/types/plan_types";
+import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
 
 export const PricingPage = () => {
   const [hoveredPlan, setHoveredPlan] = useState<string | null>(null);
   const location = useLocation();
   const navigate = useNavigate();
+  const policy = useUploadPolicy();
+  const unifiedFileLimitLabel = `PDF 최대 ${policy.pdf.maxFileSizeMb}MB · 이미지 최대 ${policy.image.maxFileSizeMb}MB`;
 
   const fromHome = location.state?.from === "home";
 
@@ -36,7 +39,7 @@ export const PricingPage = () => {
         "모든 모델 사용 가능",
         "노트 개수 2개",
         "저장소 1GB",
-        "단일 파일 크기 10MB",
+        unifiedFileLimitLabel,
       ],
     },
     {
@@ -50,7 +53,7 @@ export const PricingPage = () => {
         "모든 모델 사용 가능",
         "노트 개수 10개",
         "저장소 5GB",
-        "단일 파일 크기 50MB",
+        unifiedFileLimitLabel,
       ],
     },
     {
@@ -64,7 +67,7 @@ export const PricingPage = () => {
         "모든 모델 사용 가능",
         "노트 개수 20개",
         "저장소 10GB",
-        "단일 파일 크기 100MB",
+        unifiedFileLimitLabel,
       ],
     },
   ];

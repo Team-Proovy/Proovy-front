@@ -78,10 +78,10 @@ export const useAttachments = (): UseAttachmentsReturn => {
   const addFiles = useCallback(
     (files: FileList | File[]) => {
       const maxPerTurn = policy.turnAttachment.maxAttachmentsPerTurn;
-      const remainingSlots = Math.max(
-        0,
-        maxPerTurn - attachmentsRef.current.length,
-      );
+      const maxTotalBytes = policy.turnAttachment.maxTotalSizeBytes;
+      const maxTotalMb = Math.round(maxTotalBytes / (1024 * 1024));
+      const currentAttachments = attachmentsRef.current;
+      const remainingSlots = Math.max(0, maxPerTurn - currentAttachments.length);
       if (remainingSlots === 0) {
         showErrorToast(
           `턴당 최대 ${maxPerTurn}개의 파일만 첨부할 수 있습니다.`,
@@ -91,7 +91,12 @@ export const useAttachments = (): UseAttachmentsReturn => {
 
       const incoming = Array.from(files);
       const validFiles: File[] = [];
+      let currentBytes = currentAttachments.reduce(
+        (sum, item) => sum + item.size,
+        0,
+      );
       let limitExceeded = false;
+      let totalSizeExceeded = false;
 
       for (const file of incoming) {
         if (validFiles.length >= remainingSlots) {
@@ -103,12 +108,22 @@ export const useAttachments = (): UseAttachmentsReturn => {
           showErrorToast(check.message);
           continue;
         }
+        if (currentBytes + file.size > maxTotalBytes) {
+          totalSizeExceeded = true;
+          continue;
+        }
+        currentBytes += file.size;
         validFiles.push(file);
       }
 
       if (limitExceeded) {
         showErrorToast(
           `턴당 최대 ${maxPerTurn}개의 파일만 첨부할 수 있습니다.`,
+        );
+      }
+      if (totalSizeExceeded) {
+        showErrorToast(
+          `턴당 첨부 파일 총 크기는 최대 ${maxTotalMb}MB까지 가능합니다.`,
         );
       }
 
@@ -136,7 +151,9 @@ export const useAttachments = (): UseAttachmentsReturn => {
   const addCanvasImage = useCallback(
     (blob: Blob) => {
       const maxPerTurn = policy.turnAttachment.maxAttachmentsPerTurn;
-      if (attachmentsRef.current.length >= maxPerTurn) {
+      const maxTotalBytes = policy.turnAttachment.maxTotalSizeBytes;
+      const currentAttachments = attachmentsRef.current;
+      if (currentAttachments.length >= maxPerTurn) {
         showErrorToast(
           `턴당 최대 ${maxPerTurn}개의 파일만 첨부할 수 있습니다.`,
         );
@@ -145,6 +162,17 @@ export const useAttachments = (): UseAttachmentsReturn => {
       if (blob.size > policy.image.maxFileSizeBytes) {
         showErrorToast(
           `이미지 파일 크기는 최대 ${policy.image.maxFileSizeMb}MB까지 업로드 가능합니다.`,
+        );
+        return;
+      }
+      const currentBytes = currentAttachments.reduce(
+        (sum, item) => sum + item.size,
+        0,
+      );
+      if (currentBytes + blob.size > maxTotalBytes) {
+        const maxTotalMb = Math.round(maxTotalBytes / (1024 * 1024));
+        showErrorToast(
+          `턴당 첨부 파일 총 크기는 최대 ${maxTotalMb}MB까지 가능합니다.`,
         );
         return;
       }
@@ -207,7 +235,7 @@ export const useAttachments = (): UseAttachmentsReturn => {
 
         return {
           ...attachment,
-          id: generateId(),
+          id: attachment.id || generateId(),
           previewUrl,
         };
       });

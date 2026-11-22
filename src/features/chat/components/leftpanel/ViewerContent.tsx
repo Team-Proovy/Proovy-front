@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import axios from "axios";
 import { useSearchParams } from "react-router-dom";
 import { getDownloadUrl } from "@/features/assets/api/assetApi";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
@@ -39,6 +40,16 @@ export const ViewerContent = ({ noteId, fileId }: ViewerContentProps) => {
   const { setViewerFileId } = useStorageStore();
   const { uploadAsset } = useAssetUpload();
   const policy = useUploadPolicy();
+  const activeNoteRef = useRef(noteId);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    activeNoteRef.current = noteId;
+    return () => {
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, [noteId]);
 
   // 파일 선택/드롭 핸들러 (뷰어 업로드 = NOTE_ASSET)
   const handleFileSelect = async (file: File) => {
@@ -50,6 +61,10 @@ export const ViewerContent = ({ noteId, fileId }: ViewerContentProps) => {
       return;
     }
 
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+
     try {
       setIsLoading(true);
       setError(null);
@@ -59,7 +74,13 @@ export const ViewerContent = ({ noteId, fileId }: ViewerContentProps) => {
         return;
       }
 
-      const result = await uploadAsset(parsed, file, { purpose: "NOTE_ASSET" });
+      const result = await uploadAsset(parsed, file, {
+        purpose: "NOTE_ASSET",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || activeNoteRef.current !== noteId) {
+        return;
+      }
 
       if (result?.assetId) {
         setViewerFileId(result.assetId);
@@ -71,12 +92,21 @@ export const ViewerContent = ({ noteId, fileId }: ViewerContentProps) => {
         // 업로드 성공 후 로딩 상태 해제는 activeFileId 변경에 의한 useEffect나 완료 시점에서 처리
       }
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        activeNoteRef.current !== noteId ||
+        axios.isCancel(err)
+      ) {
+        return;
+      }
       console.error("파일 업로드 실패:", summarizeUploadError(err));
       const msg = resolveUploadErrorMessage(err);
       showErrorToast(msg);
       setError(msg);
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted && activeNoteRef.current === noteId) {
+        setIsLoading(false);
+      }
     }
   };
 

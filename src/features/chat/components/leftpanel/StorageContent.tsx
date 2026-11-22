@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
+import axios from "axios";
 import { useQueryClient } from "@tanstack/react-query";
 import { StorageActionButtons } from "./StorageActionButtons";
 import { DeleteConfirmModal } from "./DeleteConfirmModal";
@@ -18,6 +19,7 @@ import {
 } from "@/features/assets/utils/uploadErrorMessage";
 import {
   validateFileAgainstPolicy,
+  formatUploadPolicyHint,
   FILE_ACCEPT,
 } from "@/features/assets/utils/fileValidation";
 import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
@@ -77,6 +79,16 @@ export const StorageContent = ({
   const { uploadAsset } = useAssetUpload();
   const policy = useUploadPolicy();
   const [isUploading, setIsUploading] = useState(false);
+  const activeNoteRef = useRef(noteId);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    activeNoteRef.current = noteId;
+    return () => {
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, [noteId]);
 
   // OCR 처리 중인 에셋이 있으면 폴링 활성화
   useEffect(() => {
@@ -95,30 +107,28 @@ export const StorageContent = ({
     }
   }, [noteDetail, hasProcessingAssets, refetch]);
 
-  // BOX 파일 목록 (업로드된 Note Asset만 표시, TURN_ATTACHMENT 제외)
-  const boxFiles = useMemo<StorageFile[]>(() => {
+  // Note Asset 목록 (TURN_ATTACHMENT 제외 — 목록과 용량 집계에 동일 기준 사용)
+  const noteAssets = useMemo(() => {
     if (!noteDetail?.assets) return [];
-    return noteDetail.assets.flatMap((asset) => {
-      if (
-        !asset ||
-        typeof asset.assetId !== "number" ||
-        (asset as { purpose?: string }).purpose === "TURN_ATTACHMENT"
-      ) {
-        return [];
-      }
-
-      return [
-        {
-          id: asset.assetId,
-          label: asset.fileName,
-          type: "upload" as const,
-          fileUrl: asset.thumbnailUrl ?? undefined,
-          mimeType: getMimeType(asset.fileType), // fileType -> mimeType 변환 적용
-          ocrStatus: normalizeOcrStatus(asset.ocrStatus),
-        },
-      ];
-    });
+    return noteDetail.assets.filter(
+      (asset) =>
+        !!asset &&
+        typeof asset.assetId === "number" &&
+        (asset as { purpose?: string }).purpose !== "TURN_ATTACHMENT",
+    );
   }, [noteDetail]);
+
+  // BOX 파일 목록 (업로드된 Note Asset만 표시)
+  const boxFiles = useMemo<StorageFile[]>(() => {
+    return noteAssets.map((asset) => ({
+      id: asset.assetId,
+      label: asset.fileName,
+      type: "upload" as const,
+      fileUrl: asset.thumbnailUrl ?? undefined,
+      mimeType: getMimeType(asset.fileType),
+      ocrStatus: normalizeOcrStatus(asset.ocrStatus),
+    }));
+  }, [noteAssets]);
 
   // THREAD 파일 목록 (AI 생성 파일)
   const threadFiles = useMemo<StorageFile[]>(() => {
@@ -243,19 +253,32 @@ export const StorageContent = ({
         return;
       }
 
-      const result = await uploadAsset(parsed, file, { purpose: "NOTE_ASSET" });
+      uploadAbortRef.current?.abort();
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+
+      const result = await uploadAsset(parsed, file, {
+        purpose: "NOTE_ASSET",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || activeNoteRef.current !== noteId) {
+        return;
+      }
 
       if (result?.assetId) {
         // 업로드 성공 시 쿼리 갱신
         await queryClient.refetchQueries({ queryKey: noteKeys.detail(noteId) });
-        // 선택적으로 뷰어로 바로 이동할 수도 있지만, 요구사항은 "서버로 파일 업로드" 임.
-        // 여기서는 업로드 후 목록에 표시되는 것이 우선.
       }
     } catch (err) {
+      if (uploadAbortRef.current?.signal.aborted || axios.isCancel(err)) {
+        return;
+      }
       console.error("파일 업로드 실패:", summarizeUploadError(err));
       showErrorToast(resolveUploadErrorMessage(err));
     } finally {
-      setIsUploading(false);
+      if (activeNoteRef.current === noteId) {
+        setIsUploading(false);
+      }
     }
   };
 
@@ -286,11 +309,10 @@ export const StorageContent = ({
   // 노트별 용량 제한 (정책 기반, 기본 512MB)
   const totalLimitMB = Math.round(policy.noteStorageLimitBytes / 1024 / 1024);
 
-  const usedBytes =
-    noteDetail?.assets?.reduce(
-      (acc, asset) => acc + (asset?.fileSize ?? 0),
-      0,
-    ) ?? 0;
+  const usedBytes = noteAssets.reduce(
+    (acc, asset) => acc + (asset?.fileSize ?? 0),
+    0,
+  );
 
   const usedMB = usedBytes / 1024 / 1024;
 
@@ -359,6 +381,7 @@ export const StorageContent = ({
                 onClick={openFileExplorer}
                 disabled={isUploading}
                 type="button"
+                title={formatUploadPolicyHint(policy)}
                 className="group flex cursor-pointer flex-col items-center justify-center gap-[16px] rounded-[12px] border-[0.5px] border-[#C6C6C6] bg-white px-[20px] py-[36px] shadow-[4px_4px_20px_0px_rgba(0,0,0,0.05)] transition-colors duration-700 hover:bg-[#2A6AFF33] active:bg-[#2A6AFF33] disabled:cursor-not-allowed disabled:opacity-50"
                 style={{
                   width: "240px",

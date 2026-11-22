@@ -37,6 +37,7 @@ export interface UploadUrlResponse {
 export interface UploadConfirmResponse {
   assetId: number;
   purpose?: AssetPurpose;
+  attachmentId?: string | null;
   fileName: string;
   fileSize: number;
   mimeType: string;

@@ -37,7 +37,9 @@ export const DEFAULT_UPLOAD_POLICY: UploadPolicyResponseData = {
     maxPixels: 40_000_000,
   },
   turnAttachment: {
-    maxAttachmentsPerTurn: 10,
+    maxAttachmentsPerTurn: 3,
+    maxTotalSizeBytes: 31_457_280,
+    maxPdfPages: 50,
   },
   noteStorageLimitBytes: 512 * 1024 * 1024,
 };
@@ -138,11 +140,55 @@ export const validateFile = (
   return true;
 };
 
-/** 업로드 정책 안내 문구 포맷 */
+/** 업로드 정책 안내 문구 포맷 (보관함 Note Asset 기준) */
 export const formatUploadPolicyHint = (
   policy: UploadPolicyResponseData = DEFAULT_UPLOAD_POLICY,
 ): string =>
   `PDF 최대 ${policy.pdf.maxFileSizeMb}MB(${policy.pdf.maxPages}쪽) · 이미지 최대 ${policy.image.maxFileSizeMb}MB`;
+
+/** 채팅창 턴 첨부 정책 안내 문구 포맷 */
+export const formatTurnAttachmentPolicyHint = (
+  policy: UploadPolicyResponseData = DEFAULT_UPLOAD_POLICY,
+): string => {
+  const totalMb = Math.round(
+    policy.turnAttachment.maxTotalSizeBytes / (1024 * 1024),
+  );
+  return `최대 ${policy.turnAttachment.maxAttachmentsPerTurn}개 · 총 ${totalMb}MB · PDF ${policy.turnAttachment.maxPdfPages}쪽`;
+};
+
+/** 턴 첨부 목록(개수·개별 한도·합산 바이트) 사전 검사 */
+export const validateTurnAttachmentsAgainstPolicy = (
+  files: readonly { name: string; size: number; type?: string }[],
+  policy: UploadPolicyResponseData = DEFAULT_UPLOAD_POLICY,
+): { valid: true } | { valid: false; message: string } => {
+  const maxCount = policy.turnAttachment.maxAttachmentsPerTurn;
+  if (files.length > maxCount) {
+    return {
+      valid: false,
+      message: `턴당 최대 ${maxCount}개의 파일만 첨부할 수 있습니다.`,
+    };
+  }
+
+  let totalBytes = 0;
+  for (const file of files) {
+    if (file instanceof File) {
+      const check = validateFileAgainstPolicy(file, policy);
+      if (!check.valid) return check;
+    }
+    totalBytes += file.size;
+  }
+
+  const maxTotalBytes = policy.turnAttachment.maxTotalSizeBytes;
+  if (totalBytes > maxTotalBytes) {
+    const maxTotalMb = Math.round(maxTotalBytes / (1024 * 1024));
+    return {
+      valid: false,
+      message: `턴당 첨부 파일 총 크기는 최대 ${maxTotalMb}MB까지 가능합니다.`,
+    };
+  }
+
+  return { valid: true };
+};
 
 // ============================================================
 // 파일 표시 유틸 (포맷, 라벨, 색상)
