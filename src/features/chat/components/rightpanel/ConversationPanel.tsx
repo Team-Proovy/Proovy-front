@@ -115,7 +115,7 @@ export const ConversationPanel = ({
     >
   >(new Map());
   const issuedAssetsRef = useRef<
-    Map<string, { noteId: number; assetId: number }>
+    Map<string, { noteId: number; assetId: number; issuedAt: number }>
   >(new Map());
 
   useEffect(() => {
@@ -245,11 +245,21 @@ export const ConversationPanel = ({
             attachmentIds.push(cached.attachmentId);
             continue;
           }
-          confirmedAttachmentsRef.current.delete(id);
+          if (cached) {
+            confirmedAttachmentsRef.current.delete(id);
+            issuedAssetsRef.current.delete(id);
+          }
 
           const issued = issuedAssetsRef.current.get(id);
           const resumeAssetId =
-            issued && issued.noteId === validNoteId ? issued.assetId : undefined;
+            issued &&
+            issued.noteId === validNoteId &&
+            Date.now() - issued.issuedAt < ATTACHMENT_STAGING_TTL_MS
+              ? issued.assetId
+              : undefined;
+          if (issued && resumeAssetId === undefined) {
+            issuedAssetsRef.current.delete(id);
+          }
 
           let uploaded;
           try {
@@ -261,6 +271,7 @@ export const ConversationPanel = ({
                 issuedAssetsRef.current.set(id, {
                   noteId: validNoteId,
                   assetId,
+                  issuedAt: Date.now(),
                 });
               },
             });
@@ -288,6 +299,7 @@ export const ConversationPanel = ({
 
           const refId = uploaded.attachmentId;
           if (!refId || !isUuid(refId)) {
+            issuedAssetsRef.current.delete(id);
             showErrorToast(
               "첨부 파일 참조를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
             );

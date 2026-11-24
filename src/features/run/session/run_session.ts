@@ -121,6 +121,8 @@ export interface RunSessionSnapshot {
    * 409·접수 거부·전송 실패 뒤 남는다. 세션은 이 값을 자동으로 보내지 않는다.
    */
   draft: RunSessionInput | null;
+  /** `draft`를 보낼 때 발급된 요청 ID. `run.created` 전 거절·409 복원 시 구독자 타이밍과 무관하게 식별한다. */
+  pendingRequestId: Uuid | null;
   problem: RunSessionProblem | null;
   cancel: RunSessionCancel;
   /** 새 질문을 보낼 수 있는지. Active Run(PENDING·RUNNING·CANCELING)·연결 중·정지 요청 중에는 false */
@@ -143,7 +145,10 @@ export interface RunSession {
   getSnapshot: () => RunSessionSnapshot;
   subscribe: (listener: () => void) => () => void;
   /** 새 질문 전송. `canSend`가 false면 보내지 않는다. */
-  send: (input: RunSessionInput) => RunSendResult;
+  send: (
+    input: RunSessionInput,
+    options?: { requestId?: Uuid },
+  ) => RunSendResult;
   /** 정지(`POST /cancel`). `canCancel`이 false면 보내지 않고 null. 실패하면 null(`cancel.phase: "failed"`). */
   cancel: () => Promise<RunCancelResult | null>;
   /**
@@ -263,6 +268,7 @@ export const createRunSession = ({
     connection: "idle",
     reconnect: null,
     draft: null,
+    pendingRequestId: null,
     problem: null,
     cancel: { phase: "idle" },
   };
@@ -428,15 +434,22 @@ export const createRunSession = ({
     void follow(target, current.signal);
   };
 
-  const send = (input: RunSessionInput): RunSendResult => {
+  const send = (
+    input: RunSessionInput,
+    options?: { requestId?: Uuid },
+  ): RunSendResult => {
     if (!snapshot.canSend) return { ok: false, reason: "busy" };
-    const check = createConversationRequest({
-      ...input,
-      noteId: snapshot.noteId,
-    });
+    const check = createConversationRequest(
+      {
+        ...input,
+        noteId: snapshot.noteId,
+      },
+      options?.requestId ? () => options.requestId! : undefined,
+    );
     if (!check.ok) {
       update({
         draft: input,
+        pendingRequestId: null,
         problem: {
           kind: "invalid_request",
           code: check.code,
@@ -455,6 +468,7 @@ export const createRunSession = ({
       origin: "send",
       reconnect: null,
       draft: input,
+      pendingRequestId: check.request.requestId,
       problem: null,
       cancel: { phase: "idle" },
     });
@@ -612,7 +626,11 @@ export const createRunSession = ({
     clearDraft: () => {
       const kind = snapshot.problem?.kind;
       const clearsProblem = kind === "rejected" || kind === "invalid_request";
-      update({ draft: null, ...(clearsProblem && { problem: null }) });
+      update({
+        draft: null,
+        pendingRequestId: null,
+        ...(clearsProblem && { problem: null }),
+      });
     },
     dispose: () => {
       detached = true;

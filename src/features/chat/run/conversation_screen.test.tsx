@@ -2053,24 +2053,17 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     expect(posts()).toHaveLength(0);
   });
 
-  it("429 대기 중 새 첨부를 추가해도 복원 시 기존 draft 첨부를 덮어쓰지 않고, 409 후 재전송 시 확정 참조를 재사용한다", async () => {
+  it("즉시 429 거절과 지연 429 대기 중 새 첨부 추가 모두 기존·신규 첨부를 보존하고, 실제 seedRun 409 후 재전송 시 확정 참조를 재사용한다", async () => {
     const uploadedNames: string[] = [];
     const sentBodies: ConversationRunRequest[] = [];
     const uuidA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
     const uuidNew = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-    let releasePost!: () => void;
-    let postStartedResolve!: () => void;
-    const postStarted = new Promise<void>((resolve) => {
-      postStartedResolve = resolve;
-    });
+    let releaseDelayed429!: () => void;
 
     const spyingApi: RunSessionOptions["api"] = {
       ...api,
       streamConversation: (request, options) => {
         sentBodies.push(request);
-        if (sentBodies.length === 1) {
-          postStartedResolve();
-        }
         return api.streamConversation(request, options);
       },
     };
@@ -2078,7 +2071,7 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     let nextId = 200;
     const idToInfo = new Map<number, { name: string; uuid: string }>();
 
-    const { user } = renderApp(
+    const { user, mock } = renderApp(
       "/app/chat/2",
       {},
       {
@@ -2127,98 +2120,84 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     );
     if (!fileInput) throw new Error("파일 input 없음");
 
-    // 1. a.png 전송 중 409 active_run_conflict를 지연 응답으로 걸고, 대기 중 새 첨부(new.png)를 추가한다.
-    server.resetHandlers();
-    const freshMock = createBrowserRunMockServer({ baseUrl: BASE_URL });
-    const legacy = createLegacyApi();
-    let rejectWith409Once = true;
-    server.use(
-      http.post("*/api/conversations", async () => {
-        if (rejectWith409Once) {
-          rejectWith409Once = false;
-          await new Promise<void>((resolve) => {
-            releasePost = resolve;
-          });
-          return HttpResponse.json(
-            {
-              isSuccess: false,
-              code: "RUN4091",
-              message: "이 노트에서 진행 중인 답변이 있습니다.",
-              result: {
-                activeRunId: "99999999-9999-4999-8999-999999999999",
-              },
-            },
-            { status: 409 },
-          );
-        }
-        return undefined;
-      }),
-      http.post("*/api/assets/upload-url", async ({ request }) => {
-        const body = (await request.json()) as { fileName: string };
-        uploadedNames.push(body.fileName);
-        const id = ++nextId;
-        idToInfo.set(id, {
-          name: body.fileName,
-          uuid: body.fileName === "a.png" ? uuidA : uuidNew,
-        });
-        return ok({
-          assetId: id,
-          uploadUrl: `http://upload.test/${id}`,
-          expiresAt: "2026-11-18T23:59:59Z",
-          purpose: "TURN_ATTACHMENT",
-        });
-      }),
-      http.put("http://upload.test/:id", () =>
-        new HttpResponse(null, { status: 200 }),
-      ),
-      http.post("*/api/assets/:id/confirm", ({ params }) => {
-        const info = idToInfo.get(Number(params.id))!;
-        return ok({
-          assetId: Number(params.id),
-          noteId: 2,
-          purpose: "TURN_ATTACHMENT",
-          attachmentId: info.uuid,
-          source: "upload",
-          fileName: info.name,
-          fileSize: 64,
-          mimeType: "image/png",
-          ocrStatus: "completed",
-          createdAt: "2026-11-18T14:00:00Z",
-        });
-      }),
-      ...freshMock.handlers,
-      legacy.handler,
-    );
-
+    // 1. 즉시 429 거절: 구독 effect 갱신 전 빠른 거절에서도 첨부와 텍스트가 모두 복원된다.
+    mock.rejectNextConversation({ code: "RUN4291", retryAfterSeconds: 0 });
     await user.upload(
       fileInput,
       new File([new Uint8Array(64)], "a.png", { type: "image/png" }),
     );
-    await typeQuestion(user, "409 보존 질문");
+    await typeQuestion(user, "즉시 429 질문");
     await user.click(sendButton());
-    await postStarted;
 
-    // 409 응답 전 대기 중 새 파일(new.png)을 입력창에 추가
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getByAltText("a.png")).toBeInTheDocument(),
+    );
+    expect(getInput().textContent).toBe("즉시 429 질문");
+
+    // 2. 지연 429 대기 중 새 첨부(new.png)를 추가해도 복원 시 기존 draft 첨부를 덮어쓰지 않고 병합한다.
+    let gate429 = true;
+    server.use(
+      http.post("*/api/conversations", async () => {
+        if (gate429) {
+          gate429 = false;
+          await new Promise<void>((resolve) => {
+            releaseDelayed429 = resolve;
+          });
+          return HttpResponse.json(
+            { isSuccess: false, code: "RUN4291", message: "요청 한도 초과" },
+            { status: 429, headers: { "Retry-After": "0" } },
+          );
+        }
+        return undefined;
+      }),
+    );
+
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(2));
+
     await user.upload(
       fileInput,
       new File([new Uint8Array(64)], "new.png", { type: "image/png" }),
     );
     expect(screen.getByAltText("new.png")).toBeInTheDocument();
 
-    // 409 도착: active_run_conflict가 다른 runId를 연결해도 a.png와 new.png가 모두 유지되고, a.png의 확정 참조도 살아있다.
-    releasePost();
+    releaseDelayed429();
     await waitFor(() =>
       expect(screen.getByAltText("a.png")).toBeInTheDocument(),
     );
     expect(screen.getByAltText("new.png")).toBeInTheDocument();
-    expect(getInput().textContent).toBe("409 보존 질문");
 
-    // 기존 run이 완료된 뒤 재전송: a.png는 재발급 없이 재사용되고 new.png만 업로드된다.
+    // 3. 실제 seedRun으로 진행 중 run이 있을 때 409 충돌: 타인 run의 terminal까지 수신해도 a.png 확정 참조를 보존한다.
+    const otherRunId = mock.seedRun({
+      noteId: "2",
+      committed: 4,
+      text: "다른 탭 질문",
+    });
     await waitFor(() => expect(sendButton()).toBeEnabled());
     await user.click(sendButton());
-    await waitFor(() => expect(sentBodies).toHaveLength(2));
+
+    expect(
+      await screen.findByText("이 노트에서 진행 중인 답변이 있어요"),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("다른 탭 질문")).toBeInTheDocument();
+
+    act(() => mock.commit(otherRunId));
+    expect(
+      await screen.findByText(COMPLETED_BODY, undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByAltText("a.png")).toBeInTheDocument(),
+    );
+    expect(screen.getByAltText("new.png")).toBeInTheDocument();
+
+    // 4. 재전송 시 이미 확정된 a.png·new.png 모두 재발급 없이 재사용된다.
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(4));
     expect(uploadedNames).toEqual(["a.png", "new.png"]);
-    expect(sentBodies[1].turnAttachmentIds).toEqual([uuidA, uuidNew]);
+    expect(sentBodies[3].turnAttachmentIds).toEqual([uuidA, uuidNew]);
   });
 
   it("PDF 파일당 maxPdfPages(50쪽 이하 2개 통과, 51쪽 차단·캐시 재사용, 정책 하향 시 캐시된 PDF도 차단)를 검사한다", async () => {
@@ -2330,10 +2309,12 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     await typeQuestion(user, "51쪽 차단 질문");
     await user.click(sendButton());
     await waitFor(() => expect(uploadedNames).toContain("p51.pdf"));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
     expect(sentBodies).toHaveLength(1);
     const uploadsBeforeRetry = uploadedNames.length;
 
     await user.click(sendButton());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
     expect(uploadedNames).toHaveLength(uploadsBeforeRetry);
     expect(sentBodies).toHaveLength(1);
 
@@ -2452,5 +2433,106 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     expect(confirmCount).toBe(2);
     expect(detailCount).toBe(1);
     expect(sentBodies[0].turnAttachmentIds).toEqual([recoveredUuid]);
+  });
+
+  it("ASSET4091 상세 조회에서 UUID가 없거나(만료·이미 귀속) TTL 만료 시 죽은 숫자 assetId를 버리고 새 업로드를 발급한다", async () => {
+    const issuedAssetIds: number[] = [];
+    const sentBodies: ConversationRunRequest[] = [];
+    const freshUuid = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    let nextId = 80;
+
+    const spyingApi: RunSessionOptions["api"] = {
+      ...api,
+      streamConversation: (request, options) => {
+        sentBodies.push(request);
+        return api.streamConversation(request, options);
+      },
+    };
+
+    const { user } = renderApp(
+      "/app/chat/2",
+      {},
+      {
+        sessionApi: spyingApi,
+        extraHandlers: [
+          http.post("*/api/assets/upload-url", () => {
+            const id = ++nextId;
+            issuedAssetIds.push(id);
+            return ok({
+              assetId: id,
+              uploadUrl: `http://upload.test/${id}`,
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
+            });
+          }),
+          http.put("http://upload.test/:id", () =>
+            new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/:id/confirm", ({ params }) => {
+            const id = Number(params.id);
+            if (id === 81) {
+              return HttpResponse.json(
+                {
+                  isSuccess: false,
+                  code: "ASSET4091",
+                  message: "이미 확인된 자산입니다.",
+                },
+                { status: 409 },
+              );
+            }
+            return ok({
+              assetId: id,
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: freshUuid,
+              source: "upload",
+              fileName: "retry.png",
+              fileSize: 64,
+              mimeType: "image/png",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            });
+          }),
+          http.get("*/api/assets/81", () =>
+            ok({
+              assetId: 81,
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: null,
+              source: "upload",
+              fileName: "retry.png",
+              fileSize: 64,
+              mimeType: "image/png",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            }),
+          ),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    const fileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    if (!fileInput) throw new Error("파일 input 없음");
+
+    await user.upload(
+      fileInput,
+      new File([new Uint8Array(64)], "retry.png", { type: "image/png" }),
+    );
+    await typeQuestion(user, "만료 자산 재발급 테스트");
+
+    // 1차 시도: 81번 발급 → confirm 409 → 상세 조회에 UUID 없음(만료/기귀속) → 81번 캐시 폐기
+    await user.click(sendButton());
+    await waitFor(() => expect(issuedAssetIds).toEqual([81]));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(sentBodies).toHaveLength(0);
+
+    // 2차 시도: 81번을 반복하지 않고 새 자산 82번을 발급받아 정상 전송
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(issuedAssetIds).toEqual([81, 82]);
+    expect(sentBodies[0].turnAttachmentIds).toEqual([freshUuid]);
   });
 });

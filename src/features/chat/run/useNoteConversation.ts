@@ -6,7 +6,7 @@ import type {
   NoteId,
   Uuid,
 } from "@/shared/contracts/browser_run_v1";
-import { RunApiError } from "@/features/run/api";
+import { createRequestId, RunApiError } from "@/features/run/api";
 import { selectIsActive, selectIsTerminal } from "@/features/run/model";
 import type { RunState } from "@/features/run/model";
 import { useRunSession } from "@/features/run/session";
@@ -211,7 +211,7 @@ export const useNoteConversation = (noteId: NoteId) => {
       if (!draft || isInFlight(current) || isStalled(current)) return;
       const conflict = current.origin === "active_run_conflict";
       if (!conflict && !problem) return;
-      const reqId = current.run.identity.requestId ?? lastRequestId;
+      const reqId = current.pendingRequestId ?? current.run.identity.requestId;
       const savedAttachments = reqId
         ? sentAttachmentsByRequestRef.current.get(reqId)
         : undefined;
@@ -235,7 +235,7 @@ export const useNoteConversation = (noteId: NoteId) => {
     };
     handBack();
     return session.subscribe(handBack);
-  }, [session, restoreDraft, refreshLatest, lastRequestId]);
+  }, [session, restoreDraft, refreshLatest]);
 
   // 세션 수명: 화면을 떠날 때 연결만 끊는다(run 취소 아님). 이력 재조회와 묶지 않는다.
   useEffect(() => {
@@ -347,10 +347,14 @@ export const useNoteConversation = (noteId: NoteId) => {
         return false;
       }
       setLocalNotice(null);
-      const result = session.send(input);
-      if (!result.ok) return false;
+      const requestId = createRequestId();
       if (attachments && attachments.length > 0) {
-        sentAttachmentsByRequestRef.current.set(result.requestId, attachments);
+        sentAttachmentsByRequestRef.current.set(requestId, attachments);
+      }
+      const result = session.send(input, { requestId });
+      if (!result.ok) {
+        sentAttachmentsByRequestRef.current.delete(requestId);
+        return false;
       }
       setInputs((prev) => new Map(prev).set(result.requestId, input));
       setLastRequestId(result.requestId);
