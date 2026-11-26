@@ -138,4 +138,35 @@ describe("fileValidation — 채팅 전용 turnAttachment 상한 및 일반 NOTE
     expect(dims).toBeNull();
     expect(revokeSpy).toHaveBeenCalledWith("blob:hung-image");
   });
+
+  it("createImageBitmap이 제한 시간 내 응답하지 않으면 null로 반환하고, 뒤늦게 도착한 bitmap은 1회 close한다", async () => {
+    const closeSpy = vi.fn();
+    let resolveLateBitmap!: (value: {
+      width: number;
+      height: number;
+      close: () => void;
+    }) => void;
+
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveLateBitmap = resolve;
+          }),
+      ),
+    );
+
+    const dims = await readImageDimensions(
+      new Blob([new Uint8Array(8)], { type: "image/png" }),
+      15,
+    );
+    expect(dims).toBeNull();
+    expect(closeSpy).not.toHaveBeenCalled();
+
+    // 제한 시간 이후 뒤늦게 bitmap이 도착하면 누수 방지를 위해 1회 close한다.
+    resolveLateBitmap({ width: 100, height: 100, close: closeSpy });
+    await Promise.resolve();
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
 });

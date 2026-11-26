@@ -314,52 +314,75 @@ export const validateTurnAttachmentsAgainstPolicy = (
 
 const IMAGE_DECODE_TIMEOUT_MS = 1500;
 
-/** 브라우저에서 디코딩 가능한 이미지의 픽셀 크기를 제한 시간 내에 읽는다. 디코딩 불가·타임아웃 시 null 반환. */
-export const readImageDimensions = async (
+/** 브라우저에서 디코딩 가능한 이미지의 픽셀 크기를 단일 제한 시간 내에 읽는다. 디코딩 불가·타임아웃 시 null 반환. */
+export const readImageDimensions = (
   blob: Blob,
   timeoutMs: number = IMAGE_DECODE_TIMEOUT_MS,
-): Promise<{ width: number; height: number } | null> => {
-  if (typeof createImageBitmap === "function") {
-    try {
-      const bitmap = await createImageBitmap(blob);
-      const dims = { width: bitmap.width, height: bitmap.height };
-      bitmap.close?.();
-      return dims.width > 0 && dims.height > 0 ? dims : null;
-    } catch {
-      // fallback to Image element below
-    }
-  }
-  if (
-    typeof Image === "undefined" ||
-    typeof URL.createObjectURL !== "function"
-  ) {
-    return null;
-  }
-  const objectUrl = URL.createObjectURL(blob);
-  return new Promise((resolve) => {
-    const img = new Image();
+): Promise<{ width: number; height: number } | null> =>
+  new Promise((resolve) => {
     let settled = false;
-    const finish = (dims: { width: number; height: number } | null) => {
+    let imgCleanup: (() => void) | null = null;
+
+    const settle = (dims: { width: number; height: number } | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      img.onload = null;
-      img.onerror = null;
-      URL.revokeObjectURL(objectUrl);
+      imgCleanup?.();
+      imgCleanup = null;
       resolve(dims);
     };
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    img.onload = () => {
-      finish(
-        img.naturalWidth > 0 && img.naturalHeight > 0
-          ? { width: img.naturalWidth, height: img.naturalHeight }
-          : null,
-      );
+
+    const timer = setTimeout(() => settle(null), Math.max(0, timeoutMs));
+
+    const runImageFallback = () => {
+      if (settled) return;
+      if (
+        typeof Image === "undefined" ||
+        typeof URL.createObjectURL !== "function"
+      ) {
+        settle(null);
+        return;
+      }
+      const objectUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      imgCleanup = () => {
+        img.onload = null;
+        img.onerror = null;
+        URL.revokeObjectURL(objectUrl);
+      };
+      img.onload = () => {
+        settle(
+          img.naturalWidth > 0 && img.naturalHeight > 0
+            ? { width: img.naturalWidth, height: img.naturalHeight }
+            : null,
+        );
+      };
+      img.onerror = () => settle(null);
+      img.src = objectUrl;
     };
-    img.onerror = () => finish(null);
-    img.src = objectUrl;
+
+    if (typeof createImageBitmap === "function") {
+      createImageBitmap(blob)
+        .then((bitmap) => {
+          if (settled) {
+            bitmap.close?.();
+            return;
+          }
+          const dims =
+            bitmap.width > 0 && bitmap.height > 0
+              ? { width: bitmap.width, height: bitmap.height }
+              : null;
+          bitmap.close?.();
+          settle(dims);
+        })
+        .catch(() => {
+          runImageFallback();
+        });
+      return;
+    }
+
+    runImageFallback();
   });
-};
 
 /** 디코딩 가능한 턴 첨부 이미지의 총 픽셀 수(`turnAttachment.maxImagePixels`) 사전 검사 */
 export const validateTurnAttachmentImagePixels = async (
