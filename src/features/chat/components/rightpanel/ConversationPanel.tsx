@@ -8,6 +8,7 @@ import { useAssetUpload } from "@/features/assets/hooks/useAssetUpload";
 import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
 import {
   formatTurnAttachmentPolicyHint,
+  validateTurnAttachmentImagePixels,
   validateTurnAttachmentsAgainstPolicy,
 } from "@/features/assets/utils/fileValidation";
 import { resolveUploadErrorMessage } from "@/features/assets/utils/uploadErrorMessage";
@@ -194,6 +195,22 @@ export const ConversationPanel = ({
         return false;
       }
 
+      for (const { file } of filesToUpload) {
+        if (file.type.startsWith("image/")) {
+          const pixelCheck = await validateTurnAttachmentImagePixels(
+            file,
+            policy,
+          );
+          if (activeNoteRef.current !== validNoteId) {
+            return false;
+          }
+          if (!pixelCheck.valid) {
+            showErrorToast(pixelCheck.message);
+            return false;
+          }
+        }
+      }
+
       // 현재 첨부 목록에서 제거된 항목의 캐시 참조 정리
       const activeIds = new Set(filesToUpload.map((item) => item.id));
       for (const cachedId of confirmedAttachmentsRef.current.keys()) {
@@ -299,6 +316,12 @@ export const ConversationPanel = ({
 
           const refId = uploaded.attachmentId;
           if (!refId || !isUuid(refId)) {
+            if (uploaded.status === "PENDING") {
+              showErrorToast(
+                "파일 확정이 진행 중입니다. 잠시 후 다시 시도해 주세요.",
+              );
+              return false;
+            }
             issuedAssetsRef.current.delete(id);
             showErrorToast(
               "첨부 파일 참조를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",

@@ -2535,4 +2535,101 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     expect(issuedAssetIds).toEqual([81, 82]);
     expect(sentBodies[0].turnAttachmentIds).toEqual([freshUuid]);
   });
+
+  it("채팅 전용 turnAttachment 크기 상한이 보관함 일반 상한보다 낮을 때 채팅은 차단하고 보관함은 허용한다", async () => {
+    let chatUploadUrlCalled = false;
+    const storagePurposes: Array<string | undefined> = [];
+
+    const { user, posts } = renderApp(
+      "/app/chat/2?panel=storage",
+      {},
+      {
+        extraHandlers: [
+          http.get("*/api/assets/upload-policy", () =>
+            ok({
+              ...DEFAULT_UPLOAD_POLICY,
+              pdf: {
+                maxFileSizeBytes: 20 * 1024 * 1024,
+                maxFileSizeMb: 20,
+                maxPages: 100,
+              },
+              image: {
+                maxFileSizeBytes: 15 * 1024 * 1024,
+                maxFileSizeMb: 15,
+                maxDimensionPx: 16384,
+                maxPixels: 40_000_000,
+              },
+              turnAttachment: {
+                maxAttachmentsPerTurn: 3,
+                maxTotalSizeBytes: 30 * 1024 * 1024,
+                maxPdfPages: 50,
+                maxPdfSizeBytes: 8 * 1024 * 1024,
+                maxImageSizeBytes: 5 * 1024 * 1024,
+                maxImagePixels: 40_000_000,
+              },
+            }),
+          ),
+          http.post("*/api/assets/upload-url", async ({ request }) => {
+            const body = (await request.json()) as { purpose?: string };
+            if (body.purpose === "TURN_ATTACHMENT") {
+              chatUploadUrlCalled = true;
+            }
+            storagePurposes.push(body.purpose);
+            return ok({
+              assetId: 91,
+              uploadUrl: "http://upload.test/91",
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: body.purpose ?? "NOTE_ASSET",
+            });
+          }),
+          http.put("http://upload.test/91", () =>
+            new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/91/confirm", () =>
+            ok({
+              assetId: 91,
+              noteId: 2,
+              purpose: "NOTE_ASSET",
+              source: "upload",
+              fileName: "large-note.pdf",
+              fileSize: 9 * 1024 * 1024,
+              mimeType: "application/pdf",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            }),
+          ),
+          http.get("*/api/notes/2", () =>
+            ok({ noteId: 2, title: "노트 2", assets: [] }),
+          ),
+          http.get("*/api/storage", () =>
+            ok({ totalUsed: 0, limit: 536870912, notes: [] }),
+          ),
+        ],
+      },
+    );
+
+    await user.click(screen.getByRole("button", { name: "뷰어 열기" }));
+    expect(await screen.findByText("BOX")).toBeInTheDocument();
+
+    const fileInputs = document.querySelectorAll<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    const storageInput = fileInputs[0];
+    const chatInput = fileInputs[fileInputs.length - 1];
+
+    const pdf9M = new File([new Uint8Array(8)], "large-note.pdf", {
+      type: "application/pdf",
+    });
+    Object.defineProperty(pdf9M, "size", { value: 9 * 1024 * 1024 });
+
+    // 채팅창(TURN_ATTACHMENT): 8MiB 상한 초과로 차단
+    await user.upload(chatInput, pdf9M);
+    expect(screen.queryByText("large-note.pdf")).not.toBeInTheDocument();
+    expect(chatUploadUrlCalled).toBe(false);
+    expect(posts()).toHaveLength(0);
+
+    // 좌측 보관함(NOTE_ASSET): 일반 20MiB 상한이므로 업로드 허용
+    await user.upload(storageInput, pdf9M);
+    await waitFor(() => expect(storagePurposes).toEqual(["NOTE_ASSET"]));
+  });
 });

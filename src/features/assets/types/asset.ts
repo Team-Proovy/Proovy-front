@@ -37,6 +37,9 @@ export interface UploadPolicyResponseData {
     maxAttachmentsPerTurn: number;
     maxTotalSizeBytes: number;
     maxPdfPages: number;
+    maxPdfSizeBytes: number;
+    maxImageSizeBytes: number;
+    maxImagePixels: number;
   };
   noteStorageLimitBytes: number;
 }
@@ -70,6 +73,7 @@ export interface AssetDetailResponseData {
   assetId: number; // 자산 고유 ID
   noteId?: number; // 소속 노트 ID
   purpose?: AssetPurpose; // 업로드 용도
+  status?: string; // 자산 상태 (예: PENDING, ACTIVE; 서버 선택 필드)
   attachmentId?: string | null; // 턴 첨부 UUID (TURN_ATTACHMENT + ACTIVE일 때만 포함, NOTE_ASSET은 null/생략)
   source: "upload" | "ai_generated"; // 파일 출처
   fileName: string; // 파일명

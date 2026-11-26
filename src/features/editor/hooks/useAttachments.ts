@@ -103,7 +103,11 @@ export const useAttachments = (): UseAttachmentsReturn => {
           limitExceeded = true;
           break;
         }
-        const check = validateFileAgainstPolicy(file, policy);
+        const check = validateFileAgainstPolicy(
+          file,
+          policy,
+          "TURN_ATTACHMENT",
+        );
         if (!check.valid) {
           showErrorToast(check.message);
           continue;
@@ -159,9 +163,13 @@ export const useAttachments = (): UseAttachmentsReturn => {
         );
         return;
       }
-      if (blob.size > policy.image.maxFileSizeBytes) {
+      if (blob.size > policy.turnAttachment.maxImageSizeBytes) {
+        const maxImageMb = Math.max(
+          1,
+          Math.round(policy.turnAttachment.maxImageSizeBytes / (1024 * 1024)),
+        );
         showErrorToast(
-          `이미지 파일 크기는 최대 ${policy.image.maxFileSizeMb}MB까지 업로드 가능합니다.`,
+          `이미지 파일 크기는 최대 ${maxImageMb}MB까지 업로드 가능합니다.`,
         );
         return;
       }
