@@ -8,6 +8,7 @@ import { useAssetUpload } from "@/features/assets/hooks/useAssetUpload";
 import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
 import {
   formatTurnAttachmentPolicyHint,
+  resolveUploadMimeType,
   validateTurnAttachmentImagePixels,
   validateTurnAttachmentsAgainstPolicy,
 } from "@/features/assets/utils/fileValidation";
@@ -196,7 +197,8 @@ export const ConversationPanel = ({
       }
 
       for (const { file } of filesToUpload) {
-        if (file.type.startsWith("image/")) {
+        const resolvedMime = resolveUploadMimeType(file);
+        if (resolvedMime?.startsWith("image/")) {
           const pixelCheck = await validateTurnAttachmentImagePixels(
             file,
             policy,
@@ -316,12 +318,6 @@ export const ConversationPanel = ({
 
           const refId = uploaded.attachmentId;
           if (!refId || !isUuid(refId)) {
-            if (uploaded.status === "PENDING") {
-              showErrorToast(
-                "파일 확정이 진행 중입니다. 잠시 후 다시 시도해 주세요.",
-              );
-              return false;
-            }
             issuedAssetsRef.current.delete(id);
             showErrorToast(
               "첨부 파일 참조를 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.",

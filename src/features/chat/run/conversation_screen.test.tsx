@@ -22,6 +22,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -115,8 +116,15 @@ beforeAll(() => {
     URL.revokeObjectURL = () => {};
   }
 });
+beforeEach(() => {
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(async () => ({ width: 800, height: 600, close: () => {} })),
+  );
+});
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   server.resetHandlers();
   useStorageStore.getState().setViewerFileId(null);
   useStorageStore.getState().setViewerReady(false);
@@ -2631,5 +2639,60 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     // 좌측 보관함(NOTE_ASSET): 일반 20MiB 상한이므로 업로드 허용
     await user.upload(storageInput, pdf9M);
     await waitFor(() => expect(storagePurposes).toEqual(["NOTE_ASSET"]));
+  });
+
+  it("빈 MIME과 octet-stream PNG도 확장자 보정 후 maxImagePixels 초과 시 upload-url·run 요청 전에 차단한다", async () => {
+    vi.stubGlobal(
+      "createImageBitmap",
+      vi.fn(async () => ({ width: 8000, height: 6000, close: () => {} })),
+    );
+    let uploadUrlCalled = false;
+
+    const { user, posts } = renderApp(
+      "/app/chat/2",
+      {},
+      {
+        extraHandlers: [
+          http.post("*/api/assets/upload-url", () => {
+            uploadUrlCalled = true;
+            return ok({
+              assetId: 92,
+              uploadUrl: "http://upload.test/92",
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
+            });
+          }),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    const fileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    if (!fileInput) throw new Error("파일 input 없음");
+
+    // 1. 빈 MIME PNG (48,000,000px > 40,000,000px)
+    const blankMimePng = new File([new Uint8Array(64)], "blank-mime.png", {
+      type: "",
+    });
+    await user.upload(fileInput, blankMimePng);
+    await typeQuestion(user, "빈 MIME 고해상도 이미지");
+    await user.click(sendButton());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(uploadUrlCalled).toBe(false);
+    expect(posts()).toHaveLength(0);
+    expect(screen.getByAltText("blank-mime.png")).toBeInTheDocument();
+
+    // 2. application/octet-stream PNG
+    const octetPng = new File([new Uint8Array(64)], "octet-mime.png", {
+      type: "application/octet-stream",
+    });
+    await user.upload(fileInput, octetPng);
+    await user.click(sendButton());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(uploadUrlCalled).toBe(false);
+    expect(posts()).toHaveLength(0);
+    expect(screen.getByAltText("octet-mime.png")).toBeInTheDocument();
   });
 });

@@ -3,6 +3,7 @@ import {
   DEFAULT_UPLOAD_POLICY,
   formatTurnAttachmentPolicyHint,
   normalizeUploadPolicy,
+  readImageDimensions,
   validateFileAgainstPolicy,
   validateTurnAttachmentImagePixels,
   validateTurnAttachmentsAgainstPolicy,
@@ -110,5 +111,31 @@ describe("fileValidation — 채팅 전용 turnAttachment 상한 및 일반 NOTE
     if (!over.valid) {
       expect(over.message).toContain("1,000,000px");
     }
+  });
+
+  it("jsdom 등에서 이미지 디코더가 onload/onerror를 발생시키지 않아도 제한 시간 내 null로 안전 종료한다", async () => {
+    vi.stubGlobal("createImageBitmap", undefined);
+    const revokeSpy = vi.fn();
+    vi.stubGlobal("URL", {
+      createObjectURL: vi.fn(() => "blob:hung-image"),
+      revokeObjectURL: revokeSpy,
+    });
+    vi.stubGlobal(
+      "Image",
+      class {
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        set src(_value: string) {
+          // 의도적으로 onload/onerror를 호출하지 않음
+        }
+      },
+    );
+
+    const dims = await readImageDimensions(
+      new Blob([new Uint8Array(8)], { type: "image/png" }),
+      20,
+    );
+    expect(dims).toBeNull();
+    expect(revokeSpy).toHaveBeenCalledWith("blob:hung-image");
   });
 });

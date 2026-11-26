@@ -312,9 +312,12 @@ export const validateTurnAttachmentsAgainstPolicy = (
   return { valid: true };
 };
 
-/** 브라우저에서 디코딩 가능한 이미지의 픽셀 크기를 읽는다. 디코딩 불가 시 null 반환. */
+const IMAGE_DECODE_TIMEOUT_MS = 1500;
+
+/** 브라우저에서 디코딩 가능한 이미지의 픽셀 크기를 제한 시간 내에 읽는다. 디코딩 불가·타임아웃 시 null 반환. */
 export const readImageDimensions = async (
   blob: Blob,
+  timeoutMs: number = IMAGE_DECODE_TIMEOUT_MS,
 ): Promise<{ width: number; height: number } | null> => {
   if (typeof createImageBitmap === "function") {
     try {
@@ -335,18 +338,25 @@ export const readImageDimensions = async (
   const objectUrl = URL.createObjectURL(blob);
   return new Promise((resolve) => {
     const img = new Image();
-    img.onload = () => {
+    let settled = false;
+    const finish = (dims: { width: number; height: number } | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      img.onload = null;
+      img.onerror = null;
       URL.revokeObjectURL(objectUrl);
-      resolve(
+      resolve(dims);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    img.onload = () => {
+      finish(
         img.naturalWidth > 0 && img.naturalHeight > 0
           ? { width: img.naturalWidth, height: img.naturalHeight }
           : null,
       );
     };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      resolve(null);
-    };
+    img.onerror = () => finish(null);
     img.src = objectUrl;
   });
 };
