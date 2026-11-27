@@ -110,6 +110,9 @@ describe("Deployment config contract (Task 2.32)", () => {
     expect(deployYml).toContain("vars.DEPLOY_SA_EMAIL");
     expect(deployYml).toContain("VITE_API_BASE_URL: ${{ env.SERVER_URL }}");
     expect(deployYml).toContain("VITE_APP_BASE_URL: ${{ env.RESOLVED_APP_BASE_URL }}");
+    expect(deployYml).toContain(
+      "FIREBASE_HOSTING_SITE: ${{ env.RESOLVED_FIREBASE_HOSTING_SITE }}",
+    );
 
     expect(deployYml).not.toContain("FIREBASE_SERVICE_ACCOUNT");
     expect(deployYml).not.toContain("GCP_SA_KEY");
@@ -248,7 +251,7 @@ describe("Deployment config contract (Task 2.32)", () => {
     }
   });
 
-  it("enforces Kakao-only + exact origin/redirect match in staging (clearing Naver) and preserves production compatibility", () => {
+  it("enforces Kakao-only + canonical Hosting site origin/redirect match in staging (clearing Naver) and preserves production compatibility", () => {
     const script = extractStepRunBlock(
       deployYml,
       "Resolve OAuth Environment Variables",
@@ -261,6 +264,7 @@ describe("Deployment config contract (Task 2.32)", () => {
       const stagingOk = runBashBlock(script, {
         GITHUB_ENV: githubEnv,
         TARGET_ENV: "staging",
+        RAW_FIREBASE_HOSTING_SITE: "proovy-staging",
         RAW_APP_BASE_URL: "https://proovy-staging.web.app/",
         RAW_KAKAO_CLIENT_ID: "staging-kakao-id",
         RAW_KAKAO_REDIRECT_URI:
@@ -270,6 +274,9 @@ describe("Deployment config contract (Task 2.32)", () => {
       });
       expect(stagingOk.status).toBe(0);
       const stagingOut = readFileSync(githubEnv, "utf8");
+      expect(stagingOut).toContain(
+        "RESOLVED_FIREBASE_HOSTING_SITE=proovy-staging\n",
+      );
       expect(stagingOut).toContain("RESOLVED_KAKAO_CLIENT_ID=staging-kakao-id");
       expect(stagingOut).toContain(
         "RESOLVED_APP_BASE_URL=https://proovy-staging.web.app\n",
@@ -277,9 +284,32 @@ describe("Deployment config contract (Task 2.32)", () => {
       expect(stagingOut).toContain("RESOLVED_NAVER_CLIENT_ID=\n");
       expect(stagingOut).toContain("RESOLVED_NAVER_REDIRECT_URI=\n");
 
+      const stagingMissingSite = runBashBlock(script, {
+        GITHUB_ENV: githubEnv,
+        TARGET_ENV: "staging",
+        RAW_FIREBASE_HOSTING_SITE: "",
+        RAW_APP_BASE_URL: "https://proovy-staging.web.app",
+        RAW_KAKAO_CLIENT_ID: "staging-kakao-id",
+        RAW_KAKAO_REDIRECT_URI:
+          "https://proovy-staging.web.app/oauth/kakao/callback",
+      });
+      expect(stagingMissingSite.status).not.toBe(0);
+
+      const stagingWrongOriginSelfConsistent = runBashBlock(script, {
+        GITHUB_ENV: githubEnv,
+        TARGET_ENV: "staging",
+        RAW_FIREBASE_HOSTING_SITE: "proovy-staging",
+        RAW_APP_BASE_URL: "https://unreviewed.web.app",
+        RAW_KAKAO_CLIENT_ID: "staging-kakao-id",
+        RAW_KAKAO_REDIRECT_URI:
+          "https://unreviewed.web.app/oauth/kakao/callback",
+      });
+      expect(stagingWrongOriginSelfConsistent.status).not.toBe(0);
+
       const stagingMissingOrigin = runBashBlock(script, {
         GITHUB_ENV: githubEnv,
         TARGET_ENV: "staging",
+        RAW_FIREBASE_HOSTING_SITE: "proovy-staging",
         RAW_APP_BASE_URL: "",
         RAW_KAKAO_CLIENT_ID: "staging-kakao-id",
         RAW_KAKAO_REDIRECT_URI:
@@ -290,6 +320,7 @@ describe("Deployment config contract (Task 2.32)", () => {
       const stagingRedirectMismatch = runBashBlock(script, {
         GITHUB_ENV: githubEnv,
         TARGET_ENV: "staging",
+        RAW_FIREBASE_HOSTING_SITE: "proovy-staging",
         RAW_APP_BASE_URL: "https://proovy-staging.web.app",
         RAW_KAKAO_CLIENT_ID: "staging-kakao-id",
         RAW_KAKAO_REDIRECT_URI: "https://other.web.app/oauth/kakao/callback",
@@ -299,6 +330,7 @@ describe("Deployment config contract (Task 2.32)", () => {
       const stagingMissingKakao = runBashBlock(script, {
         GITHUB_ENV: githubEnv,
         TARGET_ENV: "staging",
+        RAW_FIREBASE_HOSTING_SITE: "proovy-staging",
         RAW_APP_BASE_URL: "https://proovy-staging.web.app",
         RAW_KAKAO_CLIENT_ID: "",
         RAW_KAKAO_REDIRECT_URI: "",
@@ -310,6 +342,7 @@ describe("Deployment config contract (Task 2.32)", () => {
       const prodMissingNaver = runBashBlock(script, {
         GITHUB_ENV: githubEnv,
         TARGET_ENV: "production",
+        RAW_FIREBASE_HOSTING_SITE: "proovy-prod",
         RAW_APP_BASE_URL: "https://proovy.ai.kr",
         RAW_KAKAO_CLIENT_ID: "prod-kakao-id",
         RAW_KAKAO_REDIRECT_URI: "https://proovy.ai.kr/oauth/kakao/callback",
@@ -322,6 +355,7 @@ describe("Deployment config contract (Task 2.32)", () => {
       const prodOk = runBashBlock(script, {
         GITHUB_ENV: githubEnv,
         TARGET_ENV: "production",
+        RAW_FIREBASE_HOSTING_SITE: "proovy-prod",
         RAW_APP_BASE_URL: "",
         RAW_KAKAO_CLIENT_ID: "prod-kakao-id",
         RAW_KAKAO_REDIRECT_URI: "https://proovy.ai.kr/oauth/kakao/callback",

@@ -92,33 +92,41 @@ jobs:
       - name: Resolve OAuth Environment Variables
         env:
           TARGET_ENV: ${{ inputs.environment }}
+          RAW_FIREBASE_HOSTING_SITE: ${{ vars.FIREBASE_HOSTING_SITE || secrets.FIREBASE_HOSTING_SITE }}
           RAW_APP_BASE_URL: ${{ vars.VITE_APP_BASE_URL || secrets.VITE_APP_BASE_URL }}
           RAW_KAKAO_CLIENT_ID: ${{ vars.VITE_KAKAO_CLIENT_ID || secrets.VITE_KAKAO_CLIENT_ID }}
           RAW_KAKAO_REDIRECT_URI: ${{ vars.VITE_KAKAO_REDIRECT_URI || secrets.VITE_KAKAO_REDIRECT_URI }}
           RAW_NAVER_CLIENT_ID: ${{ vars.VITE_NAVER_CLIENT_ID || secrets.VITE_NAVER_CLIENT_ID }}
           RAW_NAVER_REDIRECT_URI: ${{ vars.VITE_NAVER_REDIRECT_URI || secrets.VITE_NAVER_REDIRECT_URI }}
         run: |
+          TRIMMED_HOSTING_SITE="$(printf '%s' "${RAW_FIREBASE_HOSTING_SITE}" | tr -d '[:space:]')"
+          if [ -z "$TRIMMED_HOSTING_SITE" ]; then
+            echo "::error::FIREBASE_HOSTING_SITE is required for $TARGET_ENV"
+            exit 1
+          fi
           if [ -z "${RAW_KAKAO_CLIENT_ID// }" ] || [ -z "${RAW_KAKAO_REDIRECT_URI// }" ]; then
             echo "::error::VITE_KAKAO_CLIENT_ID and VITE_KAKAO_REDIRECT_URI are required for $TARGET_ENV"
             exit 1
           fi
           {
+            echo "RESOLVED_FIREBASE_HOSTING_SITE=$TRIMMED_HOSTING_SITE"
             echo "RESOLVED_KAKAO_CLIENT_ID=$RAW_KAKAO_CLIENT_ID"
             echo "RESOLVED_KAKAO_REDIRECT_URI=$RAW_KAKAO_REDIRECT_URI"
           } >> "$GITHUB_ENV"
           if [ "$TARGET_ENV" = "staging" ]; then
+            CANONICAL_STAGING_ORIGIN="https://${TRIMMED_HOSTING_SITE}.web.app"
             NORMALIZED_APP_BASE_URL="${RAW_APP_BASE_URL%/}"
-            if [ -z "${NORMALIZED_APP_BASE_URL// }" ] || [[ ! "$NORMALIZED_APP_BASE_URL" =~ ^https://[^/?#]+$ ]]; then
-              echo "::error::VITE_APP_BASE_URL must be an HTTPS origin for staging, got: $RAW_APP_BASE_URL"
+            if [ -z "${NORMALIZED_APP_BASE_URL// }" ] || [ "$NORMALIZED_APP_BASE_URL" != "$CANONICAL_STAGING_ORIGIN" ]; then
+              echo "::error::VITE_APP_BASE_URL ($RAW_APP_BASE_URL) must match canonical staging Hosting origin $CANONICAL_STAGING_ORIGIN"
               exit 1
             fi
-            EXPECTED_KAKAO_REDIRECT="${NORMALIZED_APP_BASE_URL}/oauth/kakao/callback"
+            EXPECTED_KAKAO_REDIRECT="${CANONICAL_STAGING_ORIGIN}/oauth/kakao/callback"
             if [ "$RAW_KAKAO_REDIRECT_URI" != "$EXPECTED_KAKAO_REDIRECT" ]; then
               echo "::error::VITE_KAKAO_REDIRECT_URI ($RAW_KAKAO_REDIRECT_URI) must exactly match $EXPECTED_KAKAO_REDIRECT for staging"
               exit 1
             fi
             {
-              echo "RESOLVED_APP_BASE_URL=$NORMALIZED_APP_BASE_URL"
+              echo "RESOLVED_APP_BASE_URL=$CANONICAL_STAGING_ORIGIN"
               echo "RESOLVED_NAVER_CLIENT_ID="
               echo "RESOLVED_NAVER_REDIRECT_URI="
             } >> "$GITHUB_ENV"
@@ -147,7 +155,7 @@ jobs:
 
       - name: Deploy to Firebase Hosting
         env:
-          FIREBASE_HOSTING_SITE: ${{ vars.FIREBASE_HOSTING_SITE || secrets.FIREBASE_HOSTING_SITE }}
+          FIREBASE_HOSTING_SITE: ${{ env.RESOLVED_FIREBASE_HOSTING_SITE }}
           GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID || secrets.GCP_PROJECT_ID }}
         run: |
           if [ -z "${GCP_PROJECT_ID// }" ]; then
