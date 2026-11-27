@@ -99,9 +99,9 @@ jobs:
           RAW_NAVER_CLIENT_ID: ${{ vars.VITE_NAVER_CLIENT_ID || secrets.VITE_NAVER_CLIENT_ID }}
           RAW_NAVER_REDIRECT_URI: ${{ vars.VITE_NAVER_REDIRECT_URI || secrets.VITE_NAVER_REDIRECT_URI }}
         run: |
-          TRIMMED_HOSTING_SITE="$(printf '%s' "${RAW_FIREBASE_HOSTING_SITE}" | tr -d '[:space:]')"
-          if [ -z "$TRIMMED_HOSTING_SITE" ]; then
-            echo "::error::FIREBASE_HOSTING_SITE is required for $TARGET_ENV"
+          TRIMMED_HOSTING_SITE="$(printf '%s' "${RAW_FIREBASE_HOSTING_SITE}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if [ -z "$TRIMMED_HOSTING_SITE" ] || [[ ! "$TRIMMED_HOSTING_SITE" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
+            echo "::error::FIREBASE_HOSTING_SITE must be a valid Firebase Hosting site ID without interior whitespace for $TARGET_ENV, got: $RAW_FIREBASE_HOSTING_SITE"
             exit 1
           fi
           if [ -z "${RAW_KAKAO_CLIENT_ID// }" ] || [ -z "${RAW_KAKAO_REDIRECT_URI// }" ]; then

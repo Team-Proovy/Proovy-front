@@ -355,7 +355,7 @@ describe("Deployment config contract (Task 2.32)", () => {
       const prodOk = runBashBlock(script, {
         GITHUB_ENV: githubEnv,
         TARGET_ENV: "production",
-        RAW_FIREBASE_HOSTING_SITE: "proovy-prod",
+        RAW_FIREBASE_HOSTING_SITE: "  proovy-prod  ",
         RAW_APP_BASE_URL: "",
         RAW_KAKAO_CLIENT_ID: "prod-kakao-id",
         RAW_KAKAO_REDIRECT_URI: "https://proovy.ai.kr/oauth/kakao/callback",
@@ -366,6 +366,38 @@ describe("Deployment config contract (Task 2.32)", () => {
       expect(readFileSync(githubEnv, "utf8")).toContain(
         "RESOLVED_NAVER_CLIENT_ID=prod-naver-id",
       );
+      expect(readFileSync(githubEnv, "utf8")).toContain(
+        "RESOLVED_FIREBASE_HOSTING_SITE=proovy-prod\n",
+      );
+
+      for (const [targetEnv, badSite] of [
+        ["staging", "proovy -staging"],
+        ["production", "proovy -prod"],
+        ["production", "invalid_site"],
+      ] as const) {
+        writeFileSync(githubEnv, "");
+        const malformed = runBashBlock(script, {
+          GITHUB_ENV: githubEnv,
+          TARGET_ENV: targetEnv,
+          RAW_FIREBASE_HOSTING_SITE: badSite,
+          RAW_APP_BASE_URL:
+            targetEnv === "staging"
+              ? "https://proovy-staging.web.app"
+              : "https://proovy.ai.kr",
+          RAW_KAKAO_CLIENT_ID: "kakao-id",
+          RAW_KAKAO_REDIRECT_URI:
+            targetEnv === "staging"
+              ? "https://proovy-staging.web.app/oauth/kakao/callback"
+              : "https://proovy.ai.kr/oauth/kakao/callback",
+          RAW_NAVER_CLIENT_ID: targetEnv === "production" ? "naver-id" : "",
+          RAW_NAVER_REDIRECT_URI:
+            targetEnv === "production"
+              ? "https://proovy.ai.kr/oauth/naver/callback"
+              : "",
+        });
+        expect(malformed.status).not.toBe(0);
+        expect(readFileSync(githubEnv, "utf8")).toBe("");
+      }
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
