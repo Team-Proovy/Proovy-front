@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   deploy:
-    if: ${{ inputs.environment == 'staging' || github.ref == 'refs/heads/dev' }}
+    if: ${{ github.ref == 'refs/heads/dev' }}
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
 
@@ -92,6 +92,7 @@ jobs:
       - name: Resolve OAuth Environment Variables
         env:
           TARGET_ENV: ${{ inputs.environment }}
+          RAW_APP_BASE_URL: ${{ vars.VITE_APP_BASE_URL || secrets.VITE_APP_BASE_URL }}
           RAW_KAKAO_CLIENT_ID: ${{ vars.VITE_KAKAO_CLIENT_ID || secrets.VITE_KAKAO_CLIENT_ID }}
           RAW_KAKAO_REDIRECT_URI: ${{ vars.VITE_KAKAO_REDIRECT_URI || secrets.VITE_KAKAO_REDIRECT_URI }}
           RAW_NAVER_CLIENT_ID: ${{ vars.VITE_NAVER_CLIENT_ID || secrets.VITE_NAVER_CLIENT_ID }}
@@ -106,7 +107,18 @@ jobs:
             echo "RESOLVED_KAKAO_REDIRECT_URI=$RAW_KAKAO_REDIRECT_URI"
           } >> "$GITHUB_ENV"
           if [ "$TARGET_ENV" = "staging" ]; then
+            NORMALIZED_APP_BASE_URL="${RAW_APP_BASE_URL%/}"
+            if [ -z "${NORMALIZED_APP_BASE_URL// }" ] || [[ ! "$NORMALIZED_APP_BASE_URL" =~ ^https://[^/?#]+$ ]]; then
+              echo "::error::VITE_APP_BASE_URL must be an HTTPS origin for staging, got: $RAW_APP_BASE_URL"
+              exit 1
+            fi
+            EXPECTED_KAKAO_REDIRECT="${NORMALIZED_APP_BASE_URL}/oauth/kakao/callback"
+            if [ "$RAW_KAKAO_REDIRECT_URI" != "$EXPECTED_KAKAO_REDIRECT" ]; then
+              echo "::error::VITE_KAKAO_REDIRECT_URI ($RAW_KAKAO_REDIRECT_URI) must exactly match $EXPECTED_KAKAO_REDIRECT for staging"
+              exit 1
+            fi
             {
+              echo "RESOLVED_APP_BASE_URL=$NORMALIZED_APP_BASE_URL"
               echo "RESOLVED_NAVER_CLIENT_ID="
               echo "RESOLVED_NAVER_REDIRECT_URI="
             } >> "$GITHUB_ENV"
@@ -116,6 +128,7 @@ jobs:
               exit 1
             fi
             {
+              echo "RESOLVED_APP_BASE_URL=$RAW_APP_BASE_URL"
               echo "RESOLVED_NAVER_CLIENT_ID=$RAW_NAVER_CLIENT_ID"
               echo "RESOLVED_NAVER_REDIRECT_URI=$RAW_NAVER_REDIRECT_URI"
             } >> "$GITHUB_ENV"
@@ -126,7 +139,7 @@ jobs:
         env:
           NODE_ENV: production
           VITE_API_BASE_URL: ${{ env.SERVER_URL }}
-          VITE_APP_BASE_URL: ${{ vars.VITE_APP_BASE_URL || secrets.VITE_APP_BASE_URL }}
+          VITE_APP_BASE_URL: ${{ env.RESOLVED_APP_BASE_URL }}
           VITE_KAKAO_CLIENT_ID: ${{ env.RESOLVED_KAKAO_CLIENT_ID }}
           VITE_KAKAO_REDIRECT_URI: ${{ env.RESOLVED_KAKAO_REDIRECT_URI }}
           VITE_NAVER_CLIENT_ID: ${{ env.RESOLVED_NAVER_CLIENT_ID }}
