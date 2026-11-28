@@ -382,7 +382,11 @@ export const useNoteConversation = (noteId: NoteId) => {
         liveRuns,
         inputs,
         (isInFlight(snapshot) || isStalled(snapshot)) && snapshot.draft
-          ? { key: lastRequestId ?? "pending", input: snapshot.draft }
+          ? {
+              key: lastRequestId ?? "pending",
+              input: snapshot.draft,
+              stalled: isStalled(snapshot),
+            }
           : null,
       ),
     [history, liveRuns, inputs, snapshot, lastRequestId],

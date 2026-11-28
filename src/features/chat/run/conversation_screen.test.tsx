@@ -764,6 +764,11 @@ describe("실패·접수 거부 안내", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText("답변 연결이 끊겼어요")).toBeNull();
+    // 재시도가 소진된 정지 상태에서는 접수 진행 스피너·문구를 숨긴다.
+    expect(
+      screen.queryByText("서버에 연결해 질문을 접수하고 있어요"),
+    ).toBeNull();
+    expect(screen.queryByText("답변을 준비하고 있어요")).toBeNull();
     // 질문 자리는 남고 입력창으로 돌려주지 않는다(접수됐을 수 있다).
     expect(screen.getByText("Note 끊기는 질문")).toBeInTheDocument();
     expect(getInput().textContent).toBe("");
@@ -868,9 +873,13 @@ describe("실패·접수 거부 안내", () => {
     expect(await screen.findByText(COMPLETED_BODY)).toBeInTheDocument();
   });
 
-  it("Note에서 SSE header는 열렸지만 첫 frame 없이 stall되어 재시도가 소진되면 접수 미확인 안내를 띄우고 같은 requestId로 replay한다", async () => {
+  it("Note에서 SSE header는 열렸지만 첫 frame 없이 stall되어 재시도가 소진되면 접수 미확인 안내를 띄우고 진행 문구를 숨겼다가 수동 재연결 시에만 다시 보이며 같은 requestId로 replay한다", async () => {
     let postAttempt = 0;
     let firstServerCommit: Promise<void> | null = null;
+    let releaseReconnect!: () => void;
+    const reconnectGate = new Promise<void>((resolve) => {
+      releaseReconnect = resolve;
+    });
     const makeSilentSse = () =>
       new Response(new ReadableStream<Uint8Array>({}), {
         status: 200,
@@ -895,6 +904,7 @@ describe("실패·접수 거부 안내", () => {
           }
           if (postAttempt <= 2) return makeSilentSse();
           await firstServerCommit;
+          await reconnectGate;
         }
         return globalThis.fetch(input, init);
       },
@@ -922,9 +932,32 @@ describe("실패·접수 거부 안내", () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText("답변 연결이 끊겼어요")).toBeNull();
+    // 재시도 소진 정지 상태: 질문은 유지하되 접수 진행 스피너·문구·입력창 연결 힌트는 숨긴다.
+    expect(screen.getByText("헤더 뒤 stall 질문")).toBeInTheDocument();
+    expect(
+      screen.queryByText("서버에 연결해 질문을 접수하고 있어요"),
+    ).toBeNull();
+    expect(screen.queryByText("답변을 준비하고 있어요")).toBeNull();
+    expect(
+      screen.queryByText(
+        "서버에 연결해 질문을 접수하는 중이에요. 잠시만 기다려 주세요.",
+      ),
+    ).toBeNull();
     expect(sendButton()).toHaveAttribute("aria-disabled", "true");
 
+    // 수동 재연결을 시작하면 접수 진행 문구와 입력창 연결 힌트가 다시 표시된다.
     await user.click(screen.getByRole("button", { name: "다시 연결" }));
+    expect(
+      await screen.findByText("서버에 연결해 질문을 접수하고 있어요"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "서버에 연결해 질문을 접수하는 중이에요. 잠시만 기다려 주세요.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("질문 전송 연결이 끊겼어요")).toBeNull();
+
+    releaseReconnect();
     expect(await screen.findByText(COMPLETED_BODY)).toBeInTheDocument();
     expect(mock.listRunIds()).toHaveLength(1);
     expect(new Set(posts().map((entry) => entry.requestId)).size).toBe(1);
