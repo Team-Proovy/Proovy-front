@@ -71,8 +71,8 @@ interface ChatInputProps {
 }
 
 export interface ChatInputRunControl extends Omit<StopControl, "isCanceling"> {
-  phase: "idle" | "active" | "canceling";
-  /** Active Run 동안 입력창 아래 안내 */
+  phase: "idle" | "connecting" | "active" | "canceling";
+  /** Active Run(또는 접수 연결 대기) 동안 입력창 아래 안내 */
   activeHint: string;
 }
 

@@ -19,7 +19,9 @@ import type {
 } from "@/features/run/session";
 import {
   ACTIVE_RUN_CONFLICT_NOTICE,
+  ADMISSION_STALLED_NOTICE,
   ATTACHMENT_NOTICE,
+  RECONNECTING_ADMISSION_NOTICE,
   RECONNECTING_NOTICE,
   describeProblem,
 } from "./conversation_notice";
@@ -44,10 +46,11 @@ export type HistoryState =
 /**
  * 입력창 상태.
  * - `idle`: 보낼 수 있다
- * - `active`: Active Run(또는 접수 대기) — draft만 쓰고 정지 버튼을 보인다
+ * - `connecting`: `run.created` 전 접수 연결·재시도 대기 — 새 전송 불가, 정지할 run 없음
+ * - `active`: 접수된 Active Run(PENDING·RUNNING) — draft만 쓰고 정지 버튼을 보인다
  * - `canceling`: 정지 요청 중·CANCELING — "중단 중", 전송 불가
  */
-export type ComposerPhase = "idle" | "active" | "canceling";
+export type ComposerPhase = "idle" | "connecting" | "active" | "canceling";
 
 export interface ComposerState {
   phase: ComposerPhase;
@@ -119,7 +122,8 @@ const getComposerPhase = (snapshot: RunSessionSnapshot): ComposerPhase => {
     snapshot.run.status === "CANCELING"
   )
     return "canceling";
-  if (selectIsActive(snapshot.run) || isInFlight(snapshot)) return "active";
+  if (selectIsActive(snapshot.run)) return "active";
+  if (isInFlight(snapshot)) return "connecting";
   return "idle";
 };
 
@@ -384,14 +388,18 @@ export const useNoteConversation = (noteId: NoteId) => {
     [history, liveRuns, inputs, snapshot, lastRequestId],
   );
 
-  const sessionNotice = snapshot.problem
-    ? snapshot.problem.kind === "rejected" ||
-      snapshot.problem.kind === "invalid_request"
-      ? null // 입력창으로 돌려줄 때 localNotice로 옮겼다
-      : describeProblem(snapshot.problem)
-    : snapshot.connection === "backoff"
-      ? RECONNECTING_NOTICE
-      : null;
+  const sessionNotice = isStalled(snapshot)
+    ? ADMISSION_STALLED_NOTICE
+    : snapshot.problem
+      ? snapshot.problem.kind === "rejected" ||
+        snapshot.problem.kind === "invalid_request"
+        ? null // 입력창으로 돌려줄 때 localNotice로 옮겼다
+        : describeProblem(snapshot.problem)
+      : snapshot.connection === "backoff"
+        ? isInFlight(snapshot)
+          ? RECONNECTING_ADMISSION_NOTICE
+          : RECONNECTING_NOTICE
+        : null;
   const historyNotice: ConversationNotice | null =
     history.status !== "error"
       ? null

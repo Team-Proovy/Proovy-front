@@ -16,10 +16,13 @@ export const RUN_FAILED_TITLE = "답변을 완성하지 못했어요";
 export const RUN_RECOVERABLE_HINT =
   "같은 질문을 다시 보내면 해결될 수 있어요. 질문을 입력창에 넣어 직접 보내 주세요.";
 export const REFILL_QUESTION_BUTTON = "질문 다시 쓰기";
+export const RUN_CONNECTING_TEXT = "서버에 연결해 질문을 접수하고 있어요";
 export const RUN_PENDING_TEXT = "답변을 준비하고 있어요";
 export const HISTORY_LOADING_TEXT = "대화를 불러오는 중...";
 export const HISTORY_EMPTY_TEXT = "대화를 시작해보세요";
 export const LOAD_OLDER_BUTTON = "이전 대화 더 보기";
+export const CONNECTING_INPUT_HINT =
+  "서버에 연결해 질문을 접수하는 중이에요. 잠시만 기다려 주세요.";
 export const ACTIVE_RUN_INPUT_HINT =
   "답변이 끝나면 보낼 수 있어요. 지금은 다음 질문을 미리 써 둘 수 있어요.";
 export const ATTACHMENT_NOT_SUPPORTED_TEXT =
@@ -191,10 +194,9 @@ export const ACTIVE_RUN_CONFLICT_NOTICE: ConversationNotice = {
   description: `진행 중인 답변을 이어서 보여 드려요. ${DRAFT_KEPT_TEXT}`,
 };
 
-/** terminal 없이 끊겨 재접속을 기다리는 중 */
-/** 홈: 접수 전에 재접속이 멈췄다. 같은 요청(requestId)으로 다시 연결해야 중복 질문이 생기지 않는다. */
-export const HOME_STALLED_NOTICE: ConversationNotice = {
-  key: "home_stalled",
+/** 접수(`run.created`) 전에 재접속이 멈췄다. 같은 요청(requestId)으로 다시 연결해야 중복 질문이 생기지 않는다. */
+export const ADMISSION_STALLED_NOTICE: ConversationNotice = {
+  key: "admission_stalled",
   tone: "warning",
   title: "질문 전송 연결이 끊겼어요",
   description:
@@ -202,6 +204,21 @@ export const HOME_STALLED_NOTICE: ConversationNotice = {
   action: "reconnect",
 };
 
+/** 홈: 접수 전에 재접속이 멈췄다. 같은 요청(requestId)으로 다시 연결해야 중복 질문이 생기지 않는다. */
+export const HOME_STALLED_NOTICE: ConversationNotice = {
+  ...ADMISSION_STALLED_NOTICE,
+  key: "home_stalled",
+};
+
+/** 접수(`run.created`) 전 단절로 같은 requestId로 재시도 중 */
+export const RECONNECTING_ADMISSION_NOTICE: ConversationNotice = {
+  key: "reconnecting_admission",
+  tone: "info",
+  title: "질문 접수 연결을 다시 시도하고 있어요",
+  description: "같은 질문으로 중복 없이 접수 여부를 확인하고 있어요.",
+};
+
+/** 이미 접수된 run의 연결이 terminal 없이 끊겨 재접속을 기다리는 중 */
 export const RECONNECTING_NOTICE: ConversationNotice = {
   key: "reconnecting",
   tone: "info",

@@ -30,6 +30,7 @@ import {
 } from "vitest";
 import { createRunApiClient } from "@/features/run/api";
 import type { RunStreamEnd, RunStreamOptions } from "@/features/run/api";
+import { encodeSse } from "@/features/run/api/test_streams";
 import type {
   BrowserFrame,
   ConversationRunRequest,
@@ -741,7 +742,7 @@ describe("실패·접수 거부 안내", () => {
     expect(posts()).toHaveLength(1);
   });
 
-  it("Note에서 접수 전에 재접속이 멈추면 질문 자리를 남기고 새 전송을 막으며, '다시 연결'로 같은 요청을 잇는다", async () => {
+  it("Note에서 접수 전에 재접속이 멈추면 접수 미확인 안내와 질문 자리를 남기고 새 전송을 막으며, '다시 연결'로 같은 요청을 잇는다", async () => {
     const { user, mock, posts } = renderApp(
       "/app/chat/11",
       {},
@@ -754,7 +755,15 @@ describe("실패·접수 거부 안내", () => {
     await typeQuestion(user, "Note 끊기는 질문");
     await user.click(sendButton());
 
-    expect(await screen.findByText("답변 연결이 끊겼어요")).toBeInTheDocument();
+    expect(
+      await screen.findByText("질문 전송 연결이 끊겼어요"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "질문이 이미 접수됐을 수 있어요. 다시 연결하면 같은 질문으로 이어서 확인해요.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("답변 연결이 끊겼어요")).toBeNull();
     // 질문 자리는 남고 입력창으로 돌려주지 않는다(접수됐을 수 있다).
     expect(screen.getByText("Note 끊기는 질문")).toBeInTheDocument();
     expect(getInput().textContent).toBe("");
@@ -769,6 +778,156 @@ describe("실패·접수 거부 안내", () => {
     expect(mock.listRunIds()).toHaveLength(1);
     expect(new Set(posts().map((entry) => entry.requestId)).size).toBe(1);
     expect(screen.getAllByText("Note 끊기는 질문")).toHaveLength(1);
+  });
+
+  it("Note에서 SSE header만 열리고 run.created가 지연되면 접수 대기 UI를 유지하다가, run.created 수신 시 진행 중 UI로 전환한다", async () => {
+    const fixture = getStreamFixture("substantive-completed");
+    const frames = structuredClone(fixture.frames);
+    (frames[0] as RunCreatedFrame).payload.noteId = "11";
+    const encodeFrame = (frame: BrowserFrame) =>
+      `event: ${frame.type}\nid: ${frame.runId}:${frame.seq}\ndata: ${JSON.stringify(frame)}\n\n`;
+
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    let headersDelivered = false;
+    const controlledSse = new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          streamController = c;
+        },
+      }),
+      {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+      },
+    );
+    const delayedApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: vi.fn(async (input, init) => {
+        if (
+          String(input).endsWith("/api/conversations") &&
+          (init?.method ?? "GET") === "POST"
+        ) {
+          const parsed = JSON.parse(String(init?.body)) as {
+            requestId: string;
+          };
+          (frames[0] as RunCreatedFrame).payload.requestId = parsed.requestId;
+          headersDelivered = true;
+          return controlledSse;
+        }
+        return globalThis.fetch(input, init);
+      }) as typeof fetch,
+      auth: { getAccessToken: () => "test-token" },
+    });
+
+    const { user } = renderApp("/app/chat/11", {}, { sessionApi: delayedApi });
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+
+    await typeQuestion(user, "헤더 뒤 첫 프레임 지연 질문");
+    await user.click(sendButton());
+    await waitFor(() => expect(headersDelivered).toBe(true));
+
+    // SSE header만 열린 상태: 접수 대기 문구·힌트를 보이고, 접수 완료 문구·중단 활성은 보이지 않는다.
+    expect(
+      await screen.findByText("서버에 연결해 질문을 접수하고 있어요"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "서버에 연결해 질문을 접수하는 중이에요. 잠시만 기다려 주세요.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("답변을 준비하고 있어요")).toBeNull();
+    expect(
+      screen.queryByText(
+        "답변이 끝나면 보낼 수 있어요. 지금은 다음 질문을 미리 써 둘 수 있어요.",
+      ),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "답변 중단" })).toBeDisabled();
+
+    // run.created 도착 시 접수 완료(PENDING) UI로 전환되고 중단 버튼이 활성화된다.
+    act(() => {
+      streamController.enqueue(encodeSse(encodeFrame(frames[0])));
+    });
+    expect(
+      await screen.findByText("답변을 준비하고 있어요"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "답변이 끝나면 보낼 수 있어요. 지금은 다음 질문을 미리 써 둘 수 있어요.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("서버에 연결해 질문을 접수하고 있어요"),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: "답변 중단" })).toBeEnabled();
+
+    act(() => {
+      for (const frame of frames.slice(1))
+        streamController.enqueue(encodeSse(encodeFrame(frame)));
+      streamController.close();
+    });
+    expect(await screen.findByText(COMPLETED_BODY)).toBeInTheDocument();
+  });
+
+  it("Note에서 SSE header는 열렸지만 첫 frame 없이 stall되어 재시도가 소진되면 접수 미확인 안내를 띄우고 같은 requestId로 replay한다", async () => {
+    let postAttempt = 0;
+    let firstServerCommit: Promise<void> | null = null;
+    const makeSilentSse = () =>
+      new Response(new ReadableStream<Uint8Array>({}), {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+      });
+
+    const stallApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: async (input, init) => {
+        if (
+          String(input).endsWith("/api/conversations") &&
+          (init?.method ?? "GET") === "POST"
+        ) {
+          postAttempt += 1;
+          if (postAttempt === 1) {
+            const commitController = new AbortController();
+            firstServerCommit = globalThis
+              .fetch(input, { ...init, signal: commitController.signal })
+              .then(() => {
+                commitController.abort();
+              });
+          }
+          if (postAttempt <= 2) return makeSilentSse();
+          await firstServerCommit;
+        }
+        return globalThis.fetch(input, init);
+      },
+      auth: { getAccessToken: () => "test-token" },
+      connectHeaderTimeoutMs: 500,
+      streamIdleTimeoutMs: 80,
+    });
+
+    const { user, mock, posts } = renderApp(
+      "/app/chat/11",
+      {},
+      { sessionApi: stallApi, fastBackoff: true },
+    );
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+
+    await typeQuestion(user, "헤더 뒤 stall 질문");
+    await user.click(sendButton());
+
+    expect(
+      await screen.findByText("질문 전송 연결이 끊겼어요"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "질문이 이미 접수됐을 수 있어요. 다시 연결하면 같은 질문으로 이어서 확인해요.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("답변 연결이 끊겼어요")).toBeNull();
+    expect(sendButton()).toHaveAttribute("aria-disabled", "true");
+
+    await user.click(screen.getByRole("button", { name: "다시 연결" }));
+    expect(await screen.findByText(COMPLETED_BODY)).toBeInTheDocument();
+    expect(mock.listRunIds()).toHaveLength(1);
+    expect(new Set(posts().map((entry) => entry.requestId)).size).toBe(1);
   });
 
   it("접수 전 계약 밖 오류(unexpected)는 입력창을 막아 두지 않고 질문을 돌려준다", async () => {
