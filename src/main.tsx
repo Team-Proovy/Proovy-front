@@ -5,6 +5,8 @@ import { AppQueryProvider } from "./app/providers/query_provider";
 import { router } from "./app/router/routes";
 import { resolveApiMode } from "./app/api_mode";
 import { ToastHost } from "@/shared/components/ui/ToastHost";
+import { ErrorBoundary } from "@/shared/components/ErrorBoundary";
+import { RootErrorFallback } from "@/shared/components/RootErrorFallback";
 import "./app/styles/global.css";
 
 // fixture 모드는 개발 서버에서 VITE_API_MODE=fixture로만 켠다. 기본은 실제 Server(vite proxy)다.
@@ -25,10 +27,12 @@ const startFixtureMode = async () => {
 startFixtureMode().then(() => {
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
-      <AppQueryProvider>
-        <RouterProvider router={router} />
-        <ToastHost />
-      </AppQueryProvider>
+      <ErrorBoundary fallback={<RootErrorFallback />}>
+        <AppQueryProvider>
+          <RouterProvider router={router} />
+          <ToastHost />
+        </AppQueryProvider>
+      </ErrorBoundary>
     </StrictMode>,
   );
 });
