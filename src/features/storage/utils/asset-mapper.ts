@@ -4,6 +4,8 @@
  * 백엔드 API 응답을 프론트엔드 컴포넌트에서 사용하기 쉽게 변환
  */
 
+import type { AssetIndexStatus } from "@/features/assets/utils/indexStatus";
+import { normalizeIndexStatus } from "@/features/assets/utils/indexStatus";
 import type { AssetSummaryDto } from "../api/assets_types";
 
 /**
@@ -34,7 +36,11 @@ export interface AssetCardInfo {
   fileSize: number;
   sourceType: AssetSourceType;
   category: AssetCategoryType;
-  ocrStatus: OcrStatusType;
+  indexStatus: AssetIndexStatus | null;
+  indexedPages: number | null;
+  totalPages: number | null;
+  /** @deprecated indexStatus로 대체됨 */
+  ocrStatus?: OcrStatusType;
   thumbnailUrl: string | null;
   mimeType: string;
   createdAt: string;
@@ -93,7 +99,10 @@ export const mapAssetToCardInfo = (asset: AssetSummaryDto): AssetCardInfo => {
     fileSize: asset.fileSize,
     sourceType: mapAssetSource(asset.source),
     category: mapAssetCategory(asset.fileCategory),
-    ocrStatus: mapOcrStatus(asset.ocrStatus),
+    indexStatus: normalizeIndexStatus(asset.indexStatus),
+    indexedPages: asset.indexedPages ?? null,
+    totalPages: asset.totalPages ?? null,
+    ...(asset.ocrStatus ? { ocrStatus: mapOcrStatus(asset.ocrStatus) } : {}),
     thumbnailUrl: asset.thumbnailUrl,
     mimeType: asset.mimeType,
     createdAt: asset.createdAt,

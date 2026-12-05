@@ -11,7 +11,11 @@ import {
   deleteNotesBulk,
   deleteNote,
 } from "../api/notes_api";
-import type { NoteListParams, NoteDetailParams } from "../api/notes_types";
+import type {
+  NoteDetailParams,
+  NoteDetailResponse,
+  NoteListParams,
+} from "../api/notes_types";
 
 // Query Keys
 export const noteKeys = {
@@ -91,7 +95,12 @@ export const useNoteDetail = (
   params?: NoteDetailParams,
   options?: {
     enabled?: boolean;
-    refetchInterval?: number | false;
+    refetchInterval?:
+      | number
+      | false
+      | ((query: {
+          state: { data: NoteDetailResponse | undefined };
+        }) => number | false);
     refetchOnMount?: boolean | "always";
   },
 ) => {

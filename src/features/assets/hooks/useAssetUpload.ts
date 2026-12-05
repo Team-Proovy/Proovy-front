@@ -107,7 +107,9 @@ export const useAssetUpload = () => {
         assetId,
         purpose: confirmResult.purpose ?? purpose,
         fileName: confirmResult.fileName,
-        ocrStatus: confirmResult.ocrStatus,
+        indexStatus: confirmResult.indexStatus ?? null,
+        indexedPages: confirmResult.indexedPages ?? null,
+        totalPages: confirmResult.totalPages ?? null,
         thumbnailUrl: confirmResult.thumbnailUrl,
       });
 

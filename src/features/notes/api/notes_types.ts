@@ -1,4 +1,5 @@
 import { type PageInfo } from "../../../shared/api/shared_types";
+import type { AssetIndexStatus } from "@/features/assets/utils/indexStatus";
 
 // ============================================================
 // 요청 (Request) 타입
@@ -70,7 +71,11 @@ export interface AssetInfo {
   fileName: string;
   fileType: string;
   fileSize: number;
-  ocrStatus: string;
+  indexStatus?: AssetIndexStatus | null;
+  indexedPages?: number | null;
+  totalPages?: number | null;
+  /** @deprecated indexStatus로 대체됨 */
+  ocrStatus?: string;
   thumbnailUrl: string | null;
   createdAt: string;
 }

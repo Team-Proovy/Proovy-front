@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import axios from "axios";
 import { useSearchParams } from "react-router-dom";
 import { ChatInput } from "@/features/editor/components/ChatInput";
@@ -13,8 +13,10 @@ import {
   validateTurnAttachmentsAgainstPolicy,
 } from "@/features/assets/utils/fileValidation";
 import { resolveUploadErrorMessage } from "@/features/assets/utils/uploadErrorMessage";
+import type { AssetInfo } from "@/features/notes/api/notes_types";
 import { isUuid } from "@/features/run/api";
 import { useStorageStore } from "@/features/storage/store/useStorageStore";
+import type { ClarificationCandidate } from "@/shared/contracts/browser_run_v1";
 import { showErrorToast } from "@/shared/lib/toast";
 import {
   ACTIVE_RUN_INPUT_HINT,
@@ -51,10 +53,31 @@ const toUploadableFile = (attachment: Attachment): File | null => {
   return null;
 };
 
+const buildCandidateSelectionPrompt = (
+  candidate: ClarificationCandidate,
+): string => {
+  const parts: string[] = [candidate.fileName];
+  if (candidate.unitTitle) {
+    parts.push(`(${candidate.unitTitle})`);
+  }
+  parts.push(`${Math.max(1, candidate.pageNumber)}쪽`);
+  if (candidate.problemNumber) {
+    const trimmed = candidate.problemNumber.trim();
+    if (trimmed) {
+      parts.push(trimmed.endsWith("번") ? trimmed : `${trimmed}번`);
+    }
+  }
+  return `${parts.join(" ")} 풀어주세요`;
+};
+
 interface ConversationPanelProps {
   conversation: NoteConversation;
   /** #파일 멘션용 Note 번호(구형 자산 API) */
   noteNumber: number | null;
+  /** 현재 노트의 활성 자산 목록 (삭제된 후보 파일 fallback 판별용) */
+  noteAssets?: readonly AssetInfo[];
+  /** 되묻기 후보 선택 시 좌측 뷰어를 해당 파일·쪽으로 이동시키는 핸들러 */
+  onOpenViewerAt?: (assetId: number, pageNumber: number) => void;
 }
 
 /**
@@ -80,6 +103,8 @@ const NON_RECOVERABLE_CONFIRM_CODES = new Set([
 export const ConversationPanel = ({
   conversation,
   noteNumber,
+  noteAssets,
+  onOpenViewerAt,
 }: ConversationPanelProps) => {
   const {
     turns,
@@ -97,12 +122,18 @@ export const ConversationPanel = ({
     acceptedAttachmentIds,
   } = conversation;
   const [searchParams] = useSearchParams();
-  const viewerFileId = useStorageStore((s) => s.viewerFileId);
-  const viewerPage = useStorageStore((s) => s.viewerPage);
-  const viewerReady = useStorageStore((s) => s.viewerReady);
   const { uploadAsset } = useAssetUpload();
   const policy = useUploadPolicy();
   const blockedSeconds = useRetryCountdown(composer.blockedUntil);
+  const isCandidateSelectionDisabled =
+    composer.phase !== "idle" || blockedSeconds > 0 || composer.stalled;
+  const availableAssetIds = useMemo(
+    () =>
+      noteAssets
+        ? new Set(noteAssets.map((asset) => String(asset.assetId)))
+        : undefined,
+    [noteAssets],
+  );
   const activeNoteRef = useRef<number | null>(noteNumber);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const confirmedAttachmentsRef = useRef<
@@ -152,7 +183,54 @@ export const ConversationPanel = ({
     }
   }, [acceptedAttachmentIds]);
 
+  const handleSelectClarificationCandidate = (
+    candidate: ClarificationCandidate,
+  ) => {
+    if (isCandidateSelectionDisabled) return;
+
+    const targetPage = Math.max(1, Math.floor(candidate.pageNumber) || 1);
+    const numericAssetId = parsePositiveAssetId(candidate.assetId);
+    const capturedFocus = {
+      noteAssetId: String(candidate.assetId),
+      page: targetPage,
+    };
+
+    if (numericAssetId !== null) {
+      if (onOpenViewerAt) {
+        onOpenViewerAt(numericAssetId, targetPage);
+      } else {
+        useStorageStore.getState().openViewerAtPage(numericAssetId, targetPage);
+      }
+    }
+
+    send({
+      text: buildCandidateSelectionPrompt(candidate),
+      latex: null,
+      viewerFocus: capturedFocus,
+    });
+  };
+
   const handleSend = async (data: ChatSendData): Promise<boolean> => {
+    // 전송 시점의 Viewer Focus를 업로드 등 비동기 작업 전에 즉시 고정한다.
+    const isStorageTabAtSend = searchParams.get("panel") === "storage";
+    const urlAssetIdAtSend = parsePositiveAssetId(searchParams.get("file"));
+    const {
+      viewerFileId: sendViewerFileId,
+      viewerPage: sendViewerPage,
+      viewerReady: sendViewerReady,
+    } = useStorageStore.getState();
+    const storeAssetIdAtSend = parsePositiveAssetId(sendViewerFileId);
+    const capturedViewerFocus =
+      !isStorageTabAtSend &&
+      sendViewerReady &&
+      storeAssetIdAtSend !== null &&
+      (urlAssetIdAtSend === null || urlAssetIdAtSend === storeAssetIdAtSend)
+        ? {
+            noteAssetId: String(storeAssetIdAtSend),
+            page: Math.max(1, sendViewerPage || 1),
+          }
+        : undefined;
+
     const validNoteId =
       noteNumber != null && Number.isInteger(noteNumber) && noteNumber > 0
         ? noteNumber
@@ -329,14 +407,15 @@ export const ConversationPanel = ({
             return false;
           }
 
+          const confirmedTotalPages = uploaded.totalPages ?? undefined;
           confirmedAttachmentsRef.current.set(id, {
             noteId: validNoteId,
             attachmentId: refId,
-            totalPages: uploaded.totalPages,
+            totalPages: confirmedTotalPages,
             confirmedAt: Date.now(),
           });
 
-          if (!checkPdfPageLimit(uploaded.totalPages)) {
+          if (!checkPdfPageLimit(confirmedTotalPages)) {
             return false;
           }
 
@@ -360,15 +439,6 @@ export const ConversationPanel = ({
       }
     }
 
-    const isStorageTab = searchParams.get("panel") === "storage";
-    const urlAssetId = parsePositiveAssetId(searchParams.get("file"));
-    const storeAssetId = parsePositiveAssetId(viewerFileId);
-    const viewerMatches =
-      !isStorageTab &&
-      viewerReady &&
-      storeAssetId !== null &&
-      (urlAssetId === null || urlAssetId === storeAssetId);
-
     return send({
       text: data.message,
       latex: data.latex ?? null,
@@ -376,11 +446,8 @@ export const ConversationPanel = ({
         turnAttachmentIds: attachmentIds,
         attachments: data.attachments,
       }),
-      ...(viewerMatches && {
-        viewerFocus: {
-          noteAssetId: String(storeAssetId),
-          page: Math.max(1, viewerPage || 1),
-        },
+      ...(capturedViewerFocus && {
+        viewerFocus: capturedViewerFocus,
       }),
     });
   };
@@ -393,6 +460,9 @@ export const ConversationPanel = ({
           history={history}
           onLoadOlder={() => void loadOlder()}
           onRefill={restoreDraft}
+          onSelectClarificationCandidate={handleSelectClarificationCandidate}
+          availableAssetIds={availableAssetIds}
+          candidateSelectionDisabled={isCandidateSelectionDisabled}
         />
       </div>
 

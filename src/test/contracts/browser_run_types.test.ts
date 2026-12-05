@@ -738,6 +738,7 @@ describe("객체 필드 목록", () => {
       [
         "responseDisposition",
         "clarificationReason",
+        "clarificationCandidates",
         "assistantResponse",
         "model",
         "tier",
@@ -992,9 +993,15 @@ describe("객체 필드 목록", () => {
   const expectSameShape = (
     definition: JsonSchemaNode,
     shape: { keys: string[]; required: string[] },
+    pendingAdditiveKeys: readonly string[] = [],
   ) => {
     expect(sortStrings(shape.keys)).toEqual(
-      sortStrings(Object.keys(definition.properties ?? {})),
+      sortStrings([
+        ...new Set([
+          ...Object.keys(definition.properties ?? {}),
+          ...pendingAdditiveKeys,
+        ]),
+      ]),
     );
     expect(sortStrings(shape.required)).toEqual(
       sortStrings(definition.required ?? []),
@@ -1006,7 +1013,10 @@ describe("객체 필드 목록", () => {
   });
 
   it.each(Object.entries(terminalShapes))("terminal-v2 %s", (name, shape) => {
-    expectSameShape(terminalDef(name), shape);
+    // Task 2.26 additive v1.3 field (clarificationCandidates) — pinned schema is v1.2 until 2.25 syncs Server PIN.json.
+    const pendingAdditiveKeys =
+      name === "RunCompletedPayload" ? ["clarificationCandidates"] : [];
+    expectSameShape(terminalDef(name), shape, pendingAdditiveKeys);
   });
 
   it("terminal-v2 객체 정의를 모두 TS 타입으로 옮겼다", () => {
@@ -1028,6 +1038,7 @@ describe("객체 필드 목록", () => {
       [
         "responseDisposition",
         "clarificationReason",
+        "clarificationCandidates",
         "assistantResponse",
         "verificationSummary",
         "failure",
@@ -1047,8 +1058,11 @@ describe("객체 필드 목록", () => {
     );
     expect(sortStrings(shape.keys)).toEqual(
       sortStrings([
-        ...Object.keys(definition.properties!),
-        ...Object.keys(extension.properties!),
+        ...new Set([
+          ...Object.keys(definition.properties!),
+          ...Object.keys(extension.properties!),
+          "clarificationCandidates",
+        ]),
       ]),
     );
     expect(sortStrings(shape.required)).toEqual(

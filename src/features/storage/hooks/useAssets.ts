@@ -11,6 +11,7 @@ import {
 import type { AssetPurpose } from "@/features/assets/types/asset";
 import type { UploadUrlRequest, StorageResponse } from "../api/assets_types";
 import { resolveUploadMimeType } from "@/features/assets/utils/fileValidation";
+import { isAssetIndexing } from "@/features/assets/utils/indexStatus";
 
 // Query Keys
 export const assetKeys = {
@@ -44,6 +45,14 @@ export const useStorageInfo = (keyword?: string) => {
     gcTime: 1000 * 60 * 10, // 10분간 캐시 보관
     refetchOnWindowFocus: false, // 탭 이동 시 재요청 방지
     refetchOnMount: "always", // 페이지 재진입 시 항상 최신 데이터 동기화
+    refetchInterval: (query) => {
+      const notes = query.state.data?.notes;
+      return notes?.some((note) =>
+        note.assets.some((asset) => isAssetIndexing(asset)),
+      )
+        ? 2000
+        : false;
+    },
     retry: 2, // 실패 시 2회 재시도
   });
 };

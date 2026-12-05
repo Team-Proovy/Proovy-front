@@ -186,6 +186,18 @@ export const CLARIFICATION_REASONS = [
 ] as const;
 export type ClarificationReason = (typeof CLARIFICATION_REASONS)[number];
 
+/**
+ * 되묻기 구조화 후보 항목 (Task 2.26 / 2.27 additive 확장).
+ * 후보 클릭 시 해당 자산·쪽으로 뷰어를 열고 viewerFocus를 고정해 새 run을 보낸다.
+ */
+export interface ClarificationCandidate {
+  assetId: string;
+  fileName: string;
+  pageNumber: number;
+  unitTitle?: string | null;
+  problemNumber: string;
+}
+
 /** run 실패 code (`run.failed`·상태·대화 조회 failure) */
 export const FAILURE_CODES = [
   "verification_failed",
@@ -522,6 +534,7 @@ export interface AssistantCancel {
 export interface AssistantMessageContent extends CompletionExtension {
   responseDisposition: ResponseDisposition | null;
   clarificationReason: ClarificationReason | null;
+  clarificationCandidates?: ClarificationCandidate[] | null;
   assistantResponse: AssistantResponseV1 | null;
   verificationSummary: SolutionVerificationSummary[];
   failure: AssistantFailure | null;
@@ -1180,6 +1193,7 @@ export interface RunCanceledPayload {
 export interface RunCompletedPayload extends CompletionExtension {
   responseDisposition: ResponseDisposition;
   clarificationReason?: ClarificationReason | null;
+  clarificationCandidates?: ClarificationCandidate[] | null;
   assistantResponse: AssistantResponseV1;
   model: string;
   tier: ModelTier;

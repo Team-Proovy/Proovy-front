@@ -23,6 +23,11 @@ import {
   FILE_ACCEPT,
 } from "@/features/assets/utils/fileValidation";
 import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
+import {
+  isAssetIndexing,
+  normalizeIndexStatus,
+  type AssetIndexStatus,
+} from "@/features/assets/utils/indexStatus";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
 import { showErrorToast } from "@/shared/lib/toast";
 
@@ -32,23 +37,10 @@ interface StorageFile {
   type: "upload" | "ai";
   fileUrl?: string;
   mimeType?: string;
-  ocrStatus?: "pending" | "processing" | "completed" | "failed";
+  indexStatus?: AssetIndexStatus | null;
+  indexedPages?: number | null;
+  totalPages?: number | null;
 }
-
-const normalizeOcrStatus = (
-  status: string | undefined | null,
-): StorageFile["ocrStatus"] => {
-  const normalized = status?.toLowerCase();
-  if (
-    normalized === "pending" ||
-    normalized === "processing" ||
-    normalized === "completed" ||
-    normalized === "failed"
-  ) {
-    return normalized;
-  }
-  return "pending";
-};
 
 interface StorageContentProps {
   noteId: string;
@@ -72,9 +64,18 @@ export const StorageContent = ({
   onTabChange,
 }: StorageContentProps) => {
   const queryClient = useQueryClient();
-  const [hasProcessingAssets, setHasProcessingAssets] = useState(false);
-  const { data: noteDetail, refetch } = useNoteDetail(noteId, undefined, {
-    refetchInterval: hasProcessingAssets ? 2000 : false, // 2초로 단축
+  const { data: noteDetail } = useNoteDetail(noteId, undefined, {
+    refetchInterval: (query) => {
+      const assets = query.state.data?.assets;
+      return assets?.some(
+        (asset) =>
+          !!asset &&
+          (asset as { purpose?: string }).purpose !== "TURN_ATTACHMENT" &&
+          isAssetIndexing(asset),
+      )
+        ? 2000
+        : false;
+    },
   });
   const { uploadAsset } = useAssetUpload();
   const policy = useUploadPolicy();
@@ -89,23 +90,6 @@ export const StorageContent = ({
       uploadAbortRef.current = null;
     };
   }, [noteId]);
-
-  // OCR 처리 중인 에셋이 있으면 폴링 활성화
-  useEffect(() => {
-    const isProcessing =
-      noteDetail?.assets?.some(
-        (asset) =>
-          !!asset &&
-          (normalizeOcrStatus(asset.ocrStatus) === "pending" ||
-            normalizeOcrStatus(asset.ocrStatus) === "processing"),
-      ) ?? false;
-    setHasProcessingAssets(isProcessing);
-
-    // 처리 중이던 에셋이 완료되면 한 번 더 갱신
-    if (!isProcessing && hasProcessingAssets) {
-      refetch();
-    }
-  }, [noteDetail, hasProcessingAssets, refetch]);
 
   // Note Asset 목록 (TURN_ATTACHMENT 제외 — 목록과 용량 집계에 동일 기준 사용)
   const noteAssets = useMemo(() => {
@@ -126,7 +110,9 @@ export const StorageContent = ({
       type: "upload" as const,
       fileUrl: asset.thumbnailUrl ?? undefined,
       mimeType: getMimeType(asset.fileType),
-      ocrStatus: normalizeOcrStatus(asset.ocrStatus),
+      indexStatus: normalizeIndexStatus(asset.indexStatus),
+      indexedPages: asset.indexedPages ?? null,
+      totalPages: asset.totalPages ?? null,
     }));
   }, [noteAssets]);
 
@@ -152,7 +138,7 @@ export const StorageContent = ({
             type: "ai" as const,
             fileUrl: file.downloadUrl,
             mimeType: getMimeType(file.fileType), // fileType -> mimeType 변환 적용
-            ocrStatus: "completed" as const, // 생성된 파일은 OCR 완료 상태로 간주
+            indexStatus: null,
           },
         ];
       });
@@ -413,7 +399,9 @@ export const StorageContent = ({
                   type={file.type}
                   thumbnailUrl={file.fileUrl}
                   mimeType={file.mimeType}
-                  ocrStatus={file.ocrStatus}
+                  indexStatus={file.indexStatus}
+                  indexedPages={file.indexedPages}
+                  totalPages={file.totalPages}
                   isSelected={selectedIds.includes(file.id)}
                   isSelectMode={isSelectMode}
                   onSelect={() => toggleIdSelection(file.id)}
@@ -446,7 +434,9 @@ export const StorageContent = ({
                   type={file.type}
                   thumbnailUrl={file.fileUrl}
                   mimeType={file.mimeType}
-                  ocrStatus={file.ocrStatus}
+                  indexStatus={file.indexStatus}
+                  indexedPages={file.indexedPages}
+                  totalPages={file.totalPages}
                   isSelected={selectedIds.includes(file.id)}
                   isSelectMode={isSelectMode}
                   onSelect={() => toggleIdSelection(file.id)}

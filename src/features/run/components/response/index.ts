@@ -1,4 +1,6 @@
 export { AssistantResponseView } from "./AssistantResponseView";
+export { ClarificationCandidateList } from "./ClarificationCandidateList";
+export { PdfPageThumbnail } from "./PdfPageThumbnail";
 export { ResponseAssuranceHeader } from "./AssuranceBadges";
 export {
   toCompletedAssistantResponse,

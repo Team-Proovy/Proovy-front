@@ -3,6 +3,7 @@ import {
   type AssistantMessageContent,
   type AssuranceScope,
   type AssistantResponseV1,
+  type ClarificationCandidate,
   type ClarificationReason,
   type ResponseDisposition,
   type ResponseKind,
@@ -17,6 +18,7 @@ import {
 export interface CompletedAssistantResponse {
   responseDisposition: ResponseDisposition;
   clarificationReason?: ClarificationReason | null;
+  clarificationCandidates?: ClarificationCandidate[] | null;
   assistantResponse: AssistantResponseV1;
   verificationSummary?: SolutionVerificationSummary[];
   /** v1.1 확장. 셋이 모두 있을 때만 배지·단계 검산을 그린다. 없으면 확장 이전 응답처럼 그린다. */
@@ -33,6 +35,10 @@ export const toCompletedAssistantResponse = (
     ? {
         responseDisposition: content.responseDisposition,
         clarificationReason: content.clarificationReason,
+        ...(content.clarificationCandidates &&
+          content.clarificationCandidates.length > 0 && {
+            clarificationCandidates: content.clarificationCandidates,
+          }),
         assistantResponse: content.assistantResponse,
         verificationSummary: content.verificationSummary,
         ...(pickCompletionExtension(content).extension ?? {

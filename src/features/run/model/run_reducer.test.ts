@@ -860,3 +860,75 @@ describe("pickCompletionExtension (live·조회·mock 공용 판정)", () => {
     });
   });
 });
+
+describe("clarificationCandidates (Task 2.26 / 2.27 additive 확장)", () => {
+  it("run.completed와 대화 조회 COMPLETED에서 clarificationCandidates를 보존한다", () => {
+    const stream = getStreamFixture("clarification-completed");
+    const lastFrame = stream.frames.at(-1);
+    if (lastFrame?.type !== "run.completed") {
+      throw new Error("clarification-completed에 run.completed 없음");
+    }
+
+    const candidates = [
+      {
+        assetId: "asset-note-pdf-1",
+        fileName: "미적분_기출문제집.pdf",
+        pageNumber: 18,
+        unitTitle: "1단원 수열의 극한",
+        problemNumber: "34",
+      },
+      {
+        assetId: "asset-note-pdf-1",
+        fileName: "미적분_기출문제집.pdf",
+        pageNumber: 64,
+        unitTitle: null,
+        problemNumber: "34",
+      },
+    ];
+
+    const extendedFrames = [
+      ...stream.frames.slice(0, -1),
+      {
+        ...lastFrame,
+        payload: {
+          ...lastFrame.payload,
+          clarificationCandidates: candidates,
+        },
+      },
+    ];
+
+    const fromStream = reduceFrames(extendedFrames);
+    expect(fromStream.response?.clarificationCandidates).toEqual(candidates);
+
+    const fromConversation = runReducer(createInitialRunState(), {
+      type: "conversation",
+      page: {
+        noteId: "note-1",
+        activeRun: null,
+        nextBefore: null,
+        messages: [
+          {
+            messageId: lastFrame.payload.assistantMessageId,
+            role: "assistant",
+            status: "COMPLETED",
+            runId: stream.runId,
+            createdAt: "2026-12-06T00:00:00Z",
+            assistant: {
+              responseDisposition: "clarification_only",
+              clarificationReason: "ambiguous_target",
+              clarificationCandidates: candidates,
+              assistantResponse: lastFrame.payload.assistantResponse,
+              verificationSummary: [],
+              failure: null,
+              cancel: null,
+            },
+          },
+        ],
+      },
+      runId: stream.runId,
+    });
+    expect(fromConversation.response?.clarificationCandidates).toEqual(
+      candidates,
+    );
+  });
+});

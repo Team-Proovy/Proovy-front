@@ -24,6 +24,7 @@ import type { RunState } from "@/features/run/model";
 import type {
   AssistantCancel,
   AssistantFailure,
+  ClarificationCandidate,
 } from "@/shared/contracts/browser_run_v1";
 import {
   REFILL_QUESTION_BUTTON,
@@ -81,6 +82,9 @@ const PendingLine = () => (
 
 interface OutcomeProps {
   onRefill?: () => void;
+  onSelectClarificationCandidate?: (candidate: ClarificationCandidate) => void;
+  availableAssetIds?: ReadonlySet<string>;
+  candidateSelectionDisabled?: boolean;
 }
 
 const FailureView = ({
@@ -169,7 +173,13 @@ const ReExplanationStreamView = ({
  * terminal 뒤에도 남겨 진행 기록을 보인다. 일반 풀이는 COMPLETED의 canonical 응답만 그리고,
  * 재설명 turn(v1.2)에 한해 `re_explanation.delta` 누적 본문을 실시간으로 먼저 그린 뒤 완료 시 canonical 응답으로 바꾼다.
  */
-const LiveAssistant = ({ run, onRefill }: { run: RunState } & OutcomeProps) => {
+const LiveAssistant = ({
+  run,
+  onRefill,
+  onSelectClarificationCandidate,
+  availableAssetIds,
+  candidateSelectionDisabled,
+}: { run: RunState } & OutcomeProps) => {
   const activities = selectActivities(run);
   const streamingText = selectReExplanationText(run);
   return (
@@ -189,7 +199,12 @@ const LiveAssistant = ({ run, onRefill }: { run: RunState } & OutcomeProps) => {
         />
       )}
       {run.status === "COMPLETED" && run.response && (
-        <AssistantResponseView response={run.response} />
+        <AssistantResponseView
+          response={run.response}
+          onSelectClarificationCandidate={onSelectClarificationCandidate}
+          availableAssetIds={availableAssetIds}
+          candidateSelectionDisabled={candidateSelectionDisabled}
+        />
       )}
       {run.status === "FAILED" && run.failure && (
         <FailureView
@@ -207,12 +222,18 @@ const LiveAssistant = ({ run, onRefill }: { run: RunState } & OutcomeProps) => {
 const AssistantBody = ({
   assistant,
   onRefill,
+  onSelectClarificationCandidate,
+  availableAssetIds,
+  candidateSelectionDisabled,
 }: { assistant: TurnAssistant } & OutcomeProps) => {
   if (assistant.kind === "live")
     return (
       <LiveAssistant
         run={assistant.run}
         onRefill={onRefill}
+        onSelectClarificationCandidate={onSelectClarificationCandidate}
+        availableAssetIds={availableAssetIds}
+        candidateSelectionDisabled={candidateSelectionDisabled}
       />
     );
   if (assistant.kind === "pending")
@@ -227,7 +248,12 @@ const AssistantBody = ({
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       {message.status === "COMPLETED" && response && (
-        <AssistantResponseView response={response} />
+        <AssistantResponseView
+          response={response}
+          onSelectClarificationCandidate={onSelectClarificationCandidate}
+          availableAssetIds={availableAssetIds}
+          candidateSelectionDisabled={candidateSelectionDisabled}
+        />
       )}
       {message.status === "FAILED" && message.assistant.failure && (
         <FailureView
@@ -249,12 +275,18 @@ interface ConversationTurnViewProps {
   turn: ConversationTurn;
   /** recoverable 실패에서 질문을 입력창에 다시 넣는다(보내지는 않는다). */
   onRefill?: (text: string) => void;
+  onSelectClarificationCandidate?: (candidate: ClarificationCandidate) => void;
+  availableAssetIds?: ReadonlySet<string>;
+  candidateSelectionDisabled?: boolean;
 }
 
 /** 질문 하나와 그 답변 */
 export const ConversationTurnView = ({
   turn,
   onRefill,
+  onSelectClarificationCandidate,
+  availableAssetIds,
+  candidateSelectionDisabled,
 }: ConversationTurnViewProps) => {
   const { user, assistant } = turn;
   const refill = user && onRefill ? () => onRefill(user.text) : undefined;
@@ -276,6 +308,9 @@ export const ConversationTurnView = ({
             <AssistantBody
               assistant={assistant}
               onRefill={refill}
+              onSelectClarificationCandidate={onSelectClarificationCandidate}
+              availableAssetIds={availableAssetIds}
+              candidateSelectionDisabled={candidateSelectionDisabled}
             />
           </div>
         </div>

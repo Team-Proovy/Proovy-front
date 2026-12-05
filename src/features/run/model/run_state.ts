@@ -9,6 +9,7 @@ import type {
   AttachmentFailureReason,
   BrowserFrame,
   CancelCause,
+  ClarificationCandidate,
   ClarificationReason,
   ConversationPage,
   EventId,
@@ -102,6 +103,7 @@ export interface CanonicalResponse {
   assistantMessageId: Uuid;
   responseDisposition: ResponseDisposition;
   clarificationReason: ClarificationReason | null;
+  clarificationCandidates?: ClarificationCandidate[];
   assistantResponse: AssistantResponseV1;
   verificationSummary: SolutionVerificationSummary[];
   /** v1.1 확장. 세 값은 함께 있거나 모두 null(확장 이전 응답)이다. */

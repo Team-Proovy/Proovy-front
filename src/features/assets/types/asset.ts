@@ -1,4 +1,7 @@
 import type { ApiResponse } from "@/shared/api/shared_types";
+import type { AssetIndexStatus } from "../utils/indexStatus";
+
+export type { AssetIndexStatus };
 
 /**
  * OCR 추출 텍스트 구조
@@ -80,8 +83,11 @@ export interface AssetDetailResponseData {
   mimeType: string; // MIME 타입
   fileCategory?: "image" | "document" | "code" | "other"; // 파일 카테고리
   thumbnailUrl?: string | null; // 썸네일 URL
-  totalPages?: number; // 총 페이지 수 (PDF/PPT인 경우 포함)
-  ocrStatus: "pending" | "processing" | "completed" | "failed"; // OCR 처리 상태
+  totalPages?: number | null; // 총 페이지 수 (PDF인 경우 포함)
+  indexStatus?: AssetIndexStatus | null; // Note Asset PDF 색인 상태
+  indexedPages?: number | null; // 색인 완료 페이지 수
+  /** @deprecated indexStatus로 대체됨 */
+  ocrStatus?: "pending" | "processing" | "completed" | "failed"; // 구형 OCR 처리 상태
   ocrText?: OcrText; // OCR 추출 텍스트 (completed 상태일 때만 포함)
   ocrProcessedAt?: string; // OCR 처리 완료 시각
   createdAt: string; // 자산 생성 시각

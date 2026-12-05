@@ -5,6 +5,7 @@ import {
   HISTORY_LOADING_TEXT,
   LOAD_OLDER_BUTTON,
 } from "../../run/conversation_notice";
+import type { ClarificationCandidate } from "@/shared/contracts/browser_run_v1";
 import type { ConversationTurn } from "../../run/conversation_turns";
 import type { HistoryState } from "../../run/useNoteConversation";
 import { ConversationTurnView } from "./ConversationTurnView";
@@ -17,6 +18,9 @@ interface ConversationMessagesProps {
   history: HistoryState;
   onLoadOlder: () => void;
   onRefill: (text: string) => void;
+  onSelectClarificationCandidate?: (candidate: ClarificationCandidate) => void;
+  availableAssetIds?: ReadonlySet<string>;
+  candidateSelectionDisabled?: boolean;
 }
 
 /**
@@ -28,6 +32,9 @@ export const ConversationMessages = ({
   history,
   onLoadOlder,
   onRefill,
+  onSelectClarificationCandidate,
+  availableAssetIds,
+  candidateSelectionDisabled,
 }: ConversationMessagesProps) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickRef = useRef(true);
@@ -124,6 +131,9 @@ export const ConversationMessages = ({
             key={turn.key}
             turn={turn}
             onRefill={onRefill}
+            onSelectClarificationCandidate={onSelectClarificationCandidate}
+            availableAssetIds={availableAssetIds}
+            candidateSelectionDisabled={candidateSelectionDisabled}
           />
         ))}
       </div>

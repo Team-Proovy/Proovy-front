@@ -2700,4 +2700,249 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
       expect(screen.getByAltText(fileName)).toBeInTheDocument();
     },
   );
+
+  it("되묻기 후보 클릭 시 좌측 뷰어를 해당 파일·쪽으로 열고 viewerFocus를 고정해 새 run을 보낸다", async () => {
+    const sentBodies: ConversationRunRequest[] = [];
+    const clarificationHistoryPage = {
+      noteId: "2",
+      activeRun: null,
+      nextBefore: null,
+      messages: [
+        {
+          messageId: "11111111-1111-4111-8111-111111111111",
+          role: "user" as const,
+          status: "COMPLETED" as const,
+          runId: "22222222-2222-4222-8222-222222222222",
+          createdAt: "2026-12-06T00:00:00Z",
+          user: {
+            text: "34번 풀어줘",
+            latex: null,
+            requestedTasks: ["solve" as const],
+            requestedOutputs: ["text" as const],
+            turnAttachments: [],
+            viewerFocus: null,
+          },
+        },
+        {
+          messageId: "33333333-3333-4333-8333-333333333333",
+          role: "assistant" as const,
+          status: "COMPLETED" as const,
+          runId: "22222222-2222-4222-8222-222222222222",
+          createdAt: "2026-12-06T00:00:01Z",
+          assistant: {
+            responseDisposition: "clarification_only" as const,
+            clarificationReason: "ambiguous_target" as const,
+            clarificationCandidates: [
+              {
+                assetId: "6",
+                fileName: "workbook.pdf",
+                pageNumber: 2,
+                unitTitle: "2단원 급수",
+                problemNumber: "34",
+              },
+              {
+                assetId: "999",
+                fileName: "deleted.pdf",
+                pageNumber: 5,
+                unitTitle: "삭제된 단원",
+                problemNumber: "34",
+              },
+            ],
+            assistantResponse: {
+              plainText: "",
+              responsePages: [
+                {
+                  responsePageId: "p-clarify-1",
+                  presentation: "main" as const,
+                  resultBlocks: [
+                    {
+                      blockId: "b-clarify-1",
+                      kind: "notice" as const,
+                      body: "어느 34번 문제를 풀까요?",
+                    },
+                  ],
+                },
+              ],
+            },
+            verificationSummary: [],
+            failure: null,
+            cancel: null,
+          },
+        },
+      ],
+    };
+
+    const spyingApi: RunSessionOptions["api"] = {
+      ...api,
+      streamConversation: (request, options) => {
+        sentBodies.push(request);
+        return api.streamConversation(request, options);
+      },
+    };
+
+    const { user } = renderApp(
+      "/app/chat/2?panel=storage",
+      {},
+      {
+        sessionApi: spyingApi,
+        extraHandlers: [
+          http.get("*/api/conversations/2/messages", () =>
+            ok(clarificationHistoryPage),
+          ),
+          http.get("*/api/notes/2", () =>
+            ok({
+              noteId: 2,
+              title: "노트 2",
+              assets: [
+                {
+                  assetId: 6,
+                  fileName: "workbook.pdf",
+                  fileType: "pdf",
+                  fileSize: 1024,
+                  indexStatus: "READY",
+                  indexedPages: 2,
+                  totalPages: 2,
+                  thumbnailUrl: null,
+                  createdAt: "2026-12-06T00:00:00Z",
+                },
+              ],
+            }),
+          ),
+          http.get("*/api/assets/6/download", () =>
+            ok({
+              assetId: 6,
+              downloadUrl: "http://mock.test/assets/6.pdf",
+              fileName: "workbook.pdf",
+              expiresAt: "2026-12-06T01:00:00Z",
+            }),
+          ),
+        ],
+      },
+    );
+
+    const candidateButton = await screen.findByRole("button", {
+      name: "workbook.pdf, 2단원 급수, 2쪽, 34번 선택",
+    });
+    const deletedCandidateButton = screen.getByRole("button", {
+      name: "deleted.pdf, 삭제된 단원, 5쪽, 34번 선택",
+    });
+    expect(deletedCandidateButton.querySelector("canvas")).toBeNull();
+
+    await user.click(candidateButton);
+
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(sentBodies[0].viewerFocus).toEqual({
+      noteAssetId: "6",
+      page: 2,
+    });
+    expect(sentBodies[0].text).toContain("workbook.pdf");
+    expect(sentBodies[0].text).toContain("2쪽");
+    expect(sentBodies[0].text).toContain("34번");
+
+    // 좌측 뷰어가 workbook.pdf의 2페이지로 이동한다.
+    expect(await screen.findByText("2 / 2")).toBeInTheDocument();
+    expect(useStorageStore.getState().viewerFileId).toBe(6);
+    expect(useStorageStore.getState().viewerPage).toBe(2);
+  });
+
+  it("전송 시점 Viewer Focus 고정: 첨부 업로드 중 뷰어 페이지를 바꿔도 전송 시점의 파일·쪽을 유지한다", async () => {
+    const sentBodies: ConversationRunRequest[] = [];
+    const spyingApi: RunSessionOptions["api"] = {
+      ...api,
+      streamConversation: (request, options) => {
+        sentBodies.push(request);
+        return api.streamConversation(request, options);
+      },
+    };
+
+    let releaseConfirm!: () => void;
+    const confirmGate = new Promise<void>((resolve) => {
+      releaseConfirm = resolve;
+    });
+    let confirmEntered!: () => void;
+    const confirmStarted = new Promise<void>((resolve) => {
+      confirmEntered = resolve;
+    });
+
+    const { user } = renderApp(
+      "/app/chat/2?panel=viewer&file=6",
+      {},
+      {
+        sessionApi: spyingApi,
+        extraHandlers: [
+          http.get("*/api/assets/6/download", () =>
+            ok({
+              assetId: 6,
+              downloadUrl: "http://mock.test/assets/6.pdf",
+              fileName: "workbook.pdf",
+              expiresAt: "2026-12-06T01:00:00Z",
+            }),
+          ),
+          http.post("*/api/assets/upload-url", () =>
+            ok({
+              assetId: 88,
+              uploadUrl: "http://upload.test/88",
+              expiresAt: "2026-12-06T01:00:00Z",
+              purpose: "TURN_ATTACHMENT",
+            }),
+          ),
+          http.put(
+            "http://upload.test/88",
+            () => new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/88/confirm", async () => {
+            confirmEntered();
+            await confirmGate;
+            return ok({
+              assetId: 88,
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              source: "upload",
+              fileName: "memo.png",
+              fileSize: 128,
+              mimeType: "image/png",
+              createdAt: "2026-12-06T00:00:00Z",
+            });
+          }),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("workbook.pdf")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(useStorageStore.getState().viewerReady).toBe(true),
+    );
+
+    // 2페이지로 이동 후 전송 시점 Viewer Focus를 2페이지로 맞춘다.
+    await user.click(screen.getByRole("button", { name: "다음 페이지" }));
+    await waitFor(() => expect(useStorageStore.getState().viewerPage).toBe(2));
+    await waitFor(() =>
+      expect(useStorageStore.getState().viewerReady).toBe(true),
+    );
+
+    const fileInputs = document.querySelectorAll<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    const chatInput = fileInputs[fileInputs.length - 1];
+    const memoPng = new File([new Uint8Array(32)], "memo.png", {
+      type: "image/png",
+    });
+    await user.upload(chatInput, memoPng);
+    await typeQuestion(user, "2페이지 문제랑 내 풀이 비교해줘");
+    await user.click(sendButton());
+
+    // 업로드 confirm 대기 중 사용자가 뷰어를 1페이지로 이동한다.
+    await confirmStarted;
+    await user.click(screen.getByRole("button", { name: "이전 페이지" }));
+    await waitFor(() => expect(useStorageStore.getState().viewerPage).toBe(1));
+
+    releaseConfirm();
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    // 전송 시점에 고정된 2페이지가 그대로 전송되어야 한다.
+    expect(sentBodies[0].viewerFocus).toEqual({
+      noteAssetId: "6",
+      page: 2,
+    });
+  });
 });

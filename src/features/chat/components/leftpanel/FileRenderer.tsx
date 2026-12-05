@@ -198,8 +198,11 @@ export const FileRenderer = ({
     errorState?.url === reachableFileUrl ? errorState.message : null;
   const activePdfDoc =
     pdfDoc?.url === reachableFileUrl && fileType === "pdf" ? pdfDoc.doc : null;
+  const viewerFileId = useStorageStore((s) => s.viewerFileId);
+  const targetViewerPage = useStorageStore((s) => s.targetViewerPage);
   const setViewerPage = useStorageStore((s) => s.setViewerPage);
   const setViewerReady = useStorageStore((s) => s.setViewerReady);
+  const clearTargetViewerPage = useStorageStore((s) => s.clearTargetViewerPage);
   const effectiveViewerPage = activePdfDoc ? pageNumber : 1;
   const isImagePixelsReady =
     fileType === "image" &&
@@ -331,7 +334,13 @@ export const FileRenderer = ({
         }
         setPdfDoc({ url: reachableFileUrl, doc: pdf });
         setNumPages(pdf.numPages);
-        setPageNumber(1);
+        const pendingTarget = useStorageStore.getState().targetViewerPage;
+        const currentFileId = useStorageStore.getState().viewerFileId;
+        const initialPage =
+          pendingTarget && pendingTarget.fileId === currentFileId
+            ? Math.min(Math.max(pendingTarget.page, 1), pdf.numPages)
+            : 1;
+        setPageNumber(initialPage);
         pageRefs.current = [];
         zoomRef.current = 1.0;
         setZoom(1.0);
@@ -408,6 +417,7 @@ export const FileRenderer = ({
     if (!container || !numPages) return null;
 
     const containerRect = container.getBoundingClientRect();
+    if (containerRect.height <= 0) return null;
     const readPoint = containerRect.top + containerRect.height * 0.35;
 
     let closestPage = 1;
@@ -487,6 +497,25 @@ export const FileRenderer = ({
     },
     [numPages, updatePageNumberFromScroll],
   );
+
+  // 되묻기 후보 선택 등 외부 페이지 이동 요청을 PDF 문서 로드 직후 또는 동일 문서에서 반영한다.
+  useEffect(() => {
+    if (!activePdfDoc || !numPages || !targetViewerPage) return;
+    if (viewerFileId !== targetViewerPage.fileId) return;
+    const requestedPage = targetViewerPage.page;
+    const rafId = requestAnimationFrame(() => {
+      scrollToPage(requestedPage);
+      clearTargetViewerPage();
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    activePdfDoc,
+    numPages,
+    targetViewerPage,
+    viewerFileId,
+    scrollToPage,
+    clearTargetViewerPage,
+  ]);
 
   if (error) {
     return (

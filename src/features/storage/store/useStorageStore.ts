@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { deleteAssets } from "@/features/assets/api/assetApi";
+import type { AssetIndexStatus } from "@/features/assets/utils/indexStatus";
 import { showErrorToast } from "@/shared/lib/toast";
 
 export interface Note {
@@ -8,6 +9,10 @@ export interface Note {
   type: "upload" | "ai";
   fileUrl?: string;
   mimeType?: string;
+  indexStatus?: AssetIndexStatus | null;
+  indexedPages?: number | null;
+  totalPages?: number | null;
+  /** @deprecated indexStatus로 대체됨 */
   ocrStatus?: "pending" | "processing" | "completed" | "failed";
 }
 
@@ -32,9 +37,12 @@ interface StorageState {
   viewerFileId: number | null;
   viewerPage: number;
   viewerReady: boolean;
+  targetViewerPage: { fileId: number; page: number; seq: number } | null;
   setViewerFileId: (id: number | null) => void;
   setViewerPage: (page: number) => void;
   setViewerReady: (ready: boolean) => void;
+  openViewerAtPage: (fileId: number, page: number) => void;
+  clearTargetViewerPage: () => void;
 }
 
 export const useStorageStore = create<StorageState>((set) => ({
@@ -97,12 +105,33 @@ export const useStorageStore = create<StorageState>((set) => ({
   viewerFileId: null,
   viewerPage: 1,
   viewerReady: false,
+  targetViewerPage: null,
   setViewerFileId: (id) =>
     set((state) => ({
       viewerFileId: id,
       viewerPage: state.viewerFileId === id ? state.viewerPage : 1,
       viewerReady: state.viewerFileId === id ? state.viewerReady : false,
+      targetViewerPage:
+        id !== null && state.targetViewerPage?.fileId === id
+          ? state.targetViewerPage
+          : null,
     })),
   setViewerPage: (page) => set({ viewerPage: page }),
   setViewerReady: (ready) => set({ viewerReady: ready }),
+  openViewerAtPage: (fileId, page) =>
+    set((state) => {
+      const normalizedPage = Math.max(1, Math.floor(page) || 1);
+      const sameFile = state.viewerFileId === fileId;
+      return {
+        viewerFileId: fileId,
+        viewerPage: normalizedPage,
+        viewerReady: sameFile ? state.viewerReady : false,
+        targetViewerPage: {
+          fileId,
+          page: normalizedPage,
+          seq: (state.targetViewerPage?.seq ?? 0) + 1,
+        },
+      };
+    }),
+  clearTargetViewerPage: () => set({ targetViewerPage: null }),
 }));

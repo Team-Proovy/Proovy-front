@@ -237,6 +237,12 @@ const applyFramePayload = (
           assistantMessageId: payload.assistantMessageId,
           responseDisposition: payload.responseDisposition,
           clarificationReason: payload.clarificationReason ?? null,
+          ...(payload.clarificationCandidates &&
+            payload.clarificationCandidates.length > 0 && {
+              clarificationCandidates: payload.clarificationCandidates.map(
+                (candidate) => ({ ...candidate }),
+              ),
+            }),
           assistantResponse: payload.assistantResponse,
           verificationSummary: payload.verificationSummary ?? [],
           ...toCompletionExtension(payload),
@@ -495,6 +501,12 @@ const applyConversation = (
           assistantMessageId: assistant.messageId,
           responseDisposition: content.responseDisposition,
           clarificationReason: content.clarificationReason,
+          ...(content.clarificationCandidates &&
+            content.clarificationCandidates.length > 0 && {
+              clarificationCandidates: content.clarificationCandidates.map(
+                (candidate) => ({ ...candidate }),
+              ),
+            }),
           assistantResponse: content.assistantResponse,
           verificationSummary: content.verificationSummary,
           ...toCompletionExtension(content),
