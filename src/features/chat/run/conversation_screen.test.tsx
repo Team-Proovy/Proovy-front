@@ -2702,7 +2702,6 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
   );
 
   it("되묻기 후보 클릭 시 좌측 뷰어를 해당 파일·쪽으로 열고 viewerFocus를 고정해 새 run을 보낸다", async () => {
-    const sentBodies: ConversationRunRequest[] = [];
     const clarificationHistoryPage = {
       noteId: "2",
       activeRun: null,
@@ -2735,7 +2734,7 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
             clarificationCandidates: [
               {
                 assetId: "6",
-                fileName: "workbook.pdf",
+                fileName: "52쪽_워크북.pdf",
                 pageNumber: 2,
                 unitTitle: "2단원 급수",
                 problemNumber: "34",
@@ -2772,77 +2771,94 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
       ],
     };
 
-    const spyingApi: RunSessionOptions["api"] = {
-      ...api,
-      streamConversation: (request, options) => {
-        sentBodies.push(request);
-        return api.streamConversation(request, options);
-      },
+    const capturedPostBodies: ConversationRunRequest[] = [];
+    const onRequestStart = async ({ request }: { request: Request }) => {
+      if (
+        request.method === "POST" &&
+        new URL(request.url).pathname === "/api/conversations"
+      ) {
+        const parsed = (await request.clone().json()) as ConversationRunRequest;
+        capturedPostBodies.push(parsed);
+      }
     };
+    server.events.on("request:start", onRequestStart);
 
-    const { user } = renderApp(
-      "/app/chat/2?panel=storage",
-      {},
-      {
-        sessionApi: spyingApi,
-        extraHandlers: [
-          http.get("*/api/conversations/2/messages", () =>
-            ok(clarificationHistoryPage),
-          ),
-          http.get("*/api/notes/2", () =>
-            ok({
-              noteId: 2,
-              title: "노트 2",
-              assets: [
-                {
-                  assetId: 6,
-                  fileName: "workbook.pdf",
-                  fileType: "pdf",
-                  fileSize: 1024,
-                  indexStatus: "READY",
-                  indexedPages: 2,
-                  totalPages: 2,
-                  thumbnailUrl: null,
-                  createdAt: "2026-12-06T00:00:00Z",
-                },
-              ],
-            }),
-          ),
-          http.get("*/api/assets/6/download", () =>
-            ok({
-              assetId: 6,
-              downloadUrl: "http://mock.test/assets/6.pdf",
-              fileName: "workbook.pdf",
-              expiresAt: "2026-12-06T01:00:00Z",
-            }),
-          ),
-        ],
-      },
-    );
+    try {
+      const { user, posts } = renderApp(
+        "/app/chat/2?panel=storage",
+        {},
+        {
+          extraHandlers: [
+            http.get("*/api/conversations/2/messages", () =>
+              ok(clarificationHistoryPage),
+            ),
+            http.get("*/api/notes/2", () =>
+              ok({
+                noteId: 2,
+                title: "노트 2",
+                assets: [
+                  {
+                    assetId: 6,
+                    fileName: "52쪽_워크북.pdf",
+                    fileType: "pdf",
+                    fileSize: 1024,
+                    indexStatus: "READY",
+                    indexedPages: 2,
+                    totalPages: 2,
+                    thumbnailUrl: null,
+                    createdAt: "2026-12-06T00:00:00Z",
+                  },
+                ],
+              }),
+            ),
+            http.get("*/api/assets/6/download", () =>
+              ok({
+                assetId: 6,
+                downloadUrl: "http://mock.test/assets/6.pdf",
+                fileName: "52쪽_워크북.pdf",
+                expiresAt: "2026-12-06T01:00:00Z",
+              }),
+            ),
+          ],
+        },
+      );
 
-    const candidateButton = await screen.findByRole("button", {
-      name: "workbook.pdf, 2단원 급수, 2쪽, 34번 선택",
-    });
-    const deletedCandidateButton = screen.getByRole("button", {
-      name: "deleted.pdf, 삭제된 단원, 5쪽, 34번 선택",
-    });
-    expect(deletedCandidateButton.querySelector("canvas")).toBeNull();
+      const candidateButton = await screen.findByRole("button", {
+        name: "52쪽_워크북.pdf, 2단원 급수, 2쪽, 34번 선택",
+      });
+      const deletedCandidateButton = screen.getByRole("button", {
+        name: "deleted.pdf, 삭제된 단원, 5쪽, 34번 (삭제된 파일, 선택할 수 없음)",
+      });
+      expect(deletedCandidateButton.querySelector("canvas")).toBeNull();
+      expect(deletedCandidateButton).toBeDisabled();
 
-    await user.click(candidateButton);
+      // 삭제된 파일 후보는 클릭해도 뷰어 이동이나 POST /api/conversations를 발생시키지 않는다.
+      await user.click(deletedCandidateButton);
+      expect(posts()).toHaveLength(0);
+      expect(capturedPostBodies).toHaveLength(0);
+      expect(useStorageStore.getState().viewerFileId).toBeNull();
 
-    await waitFor(() => expect(sentBodies).toHaveLength(1));
-    expect(sentBodies[0].viewerFocus).toEqual({
-      noteAssetId: "6",
-      page: 2,
-    });
-    expect(sentBodies[0].text).toContain("workbook.pdf");
-    expect(sentBodies[0].text).toContain("2쪽");
-    expect(sentBodies[0].text).toContain("34번");
+      await user.click(candidateButton);
 
-    // 좌측 뷰어가 workbook.pdf의 2페이지로 이동한다.
-    expect(await screen.findByText("2 / 2")).toBeInTheDocument();
-    expect(useStorageStore.getState().viewerFileId).toBe(6);
-    expect(useStorageStore.getState().viewerPage).toBe(2);
+      // 실제 POST /api/conversations 직렬화 JSON 본문을 검증한다: 파일명·단원명 없이 쪽·번호와 viewerFocus만 전송된다.
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      await waitFor(() => expect(capturedPostBodies).toHaveLength(1));
+      const postedBody = capturedPostBodies[0];
+      expect(postedBody.viewerFocus).toEqual({
+        noteAssetId: "6",
+        page: 2,
+      });
+      expect(postedBody.text).toBe("2쪽 34번 풀어주세요");
+      expect(postedBody.text).not.toContain("52쪽_워크북.pdf");
+      expect(postedBody.text).not.toContain("2단원 급수");
+
+      // 좌측 뷰어가 52쪽_워크북.pdf의 2페이지로 이동한다.
+      expect(await screen.findByText("2 / 2")).toBeInTheDocument();
+      expect(useStorageStore.getState().viewerFileId).toBe(6);
+      expect(useStorageStore.getState().viewerPage).toBe(2);
+    } finally {
+      server.events.removeListener("request:start", onRequestStart);
+    }
   });
 
   it("전송 시점 Viewer Focus 고정: 첨부 업로드 중 뷰어 페이지를 바꿔도 전송 시점의 파일·쪽을 유지한다", async () => {

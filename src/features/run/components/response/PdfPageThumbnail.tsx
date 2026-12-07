@@ -38,6 +38,7 @@ interface PdfPageThumbnailProps {
  * PDF의 지정된 단일 페이지(`pageNumber`)만 `pdf.js`로 직접 렌더링하는 썸네일.
  * `pdfjs-dist`는 실제 썸네일이 마운트될 때 동적 import해 비-PDF 응답·테스트 환경에 부담을 주지 않는다.
  * 로드·페이지 조회·렌더 실패 시 `onError`를 호출해 호출부가 텍스트 전용 fallback으로 전환할 수 있게 한다.
+ * 정리(teardown) 시 `loadingTask.destroy()`를 최대 1회만 호출하고 거부된 프로미스를 안전하게 처리한다.
  */
 export const PdfPageThumbnail = ({
   fileUrl,
@@ -59,12 +60,22 @@ export const PdfPageThumbnail = ({
     }
 
     let cancelled = false;
+    let destroyed = false;
     let renderTask: RenderTask | null = null;
     let loadingTask: {
       promise: Promise<PDFDocumentProxy>;
       destroy?: () => Promise<void> | void;
     } | null = null;
-    let loadedPdf: PDFDocumentProxy | null = null;
+
+    const destroyLoadingTaskOnce = () => {
+      if (destroyed || !loadingTask) return;
+      destroyed = true;
+      try {
+        void Promise.resolve(loadingTask.destroy?.()).catch(() => {});
+      } catch {
+        // 정리 중 동기 예외는 무시한다.
+      }
+    };
 
     const renderSinglePage = async () => {
       try {
@@ -79,10 +90,9 @@ export const PdfPageThumbnail = ({
         loadingTask = task;
         const pdf = await task.promise;
         if (cancelled) {
-          void pdf.destroy?.();
+          destroyLoadingTaskOnce();
           return;
         }
-        loadedPdf = pdf;
 
         if (
           typeof pdf.numPages === "number" &&
@@ -138,8 +148,7 @@ export const PdfPageThumbnail = ({
     return () => {
       cancelled = true;
       renderTask?.cancel();
-      void loadingTask?.destroy?.();
-      void loadedPdf?.destroy?.();
+      destroyLoadingTaskOnce();
     };
   }, [fileUrl, pageNumber, width]);
 

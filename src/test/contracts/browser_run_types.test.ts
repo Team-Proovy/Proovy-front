@@ -988,20 +988,18 @@ describe("객체 필드 목록", () => {
       ["name", "value", "cond", "covers", "lhs", "rhs", "choice"],
       [],
     ),
+    ClarificationCandidate: shapeOf<wire.ClarificationCandidate>()(
+      ["assetId", "fileName", "pageNumber", "unitTitle", "problemNumber"],
+      ["assetId", "fileName", "pageNumber", "problemNumber"],
+    ),
   };
 
   const expectSameShape = (
     definition: JsonSchemaNode,
     shape: { keys: string[]; required: string[] },
-    pendingAdditiveKeys: readonly string[] = [],
   ) => {
     expect(sortStrings(shape.keys)).toEqual(
-      sortStrings([
-        ...new Set([
-          ...Object.keys(definition.properties ?? {}),
-          ...pendingAdditiveKeys,
-        ]),
-      ]),
+      sortStrings(Object.keys(definition.properties ?? {})),
     );
     expect(sortStrings(shape.required)).toEqual(
       sortStrings(definition.required ?? []),
@@ -1013,10 +1011,7 @@ describe("객체 필드 목록", () => {
   });
 
   it.each(Object.entries(terminalShapes))("terminal-v2 %s", (name, shape) => {
-    // Task 2.26 additive v1.3 field (clarificationCandidates) — pinned schema is v1.2 until 2.25 syncs Server PIN.json.
-    const pendingAdditiveKeys =
-      name === "RunCompletedPayload" ? ["clarificationCandidates"] : [];
-    expectSameShape(terminalDef(name), shape, pendingAdditiveKeys);
+    expectSameShape(terminalDef(name), shape);
   });
 
   it("terminal-v2 객체 정의를 모두 TS 타입으로 옮겼다", () => {
@@ -1028,12 +1023,15 @@ describe("객체 필드 목록", () => {
     );
   });
 
-  it("AssistantMessageContent = 고유 필드 + CompletionExtension(allOf) 필드", () => {
+  it("AssistantMessageContent = 고유 필드 + CompletionExtension·ClarificationCandidatesExtension(allOf) 필드", () => {
     const definition = browserDef("AssistantMessageContent");
     const extension = browserDef("CompletionExtension");
-    expect(
-      (definition.allOf as unknown[]).map((node) => refName(node)),
-    ).toContain("CompletionExtension");
+    const candidatesExtension = browserDef("ClarificationCandidatesExtension");
+    const allOfRefs = (definition.allOf as unknown[]).map((node) =>
+      refName(node),
+    );
+    expect(allOfRefs).toContain("CompletionExtension");
+    expect(allOfRefs).toContain("ClarificationCandidatesExtension");
     const shape = shapeOf<wire.AssistantMessageContent>()(
       [
         "responseDisposition",
@@ -1058,11 +1056,9 @@ describe("객체 필드 목록", () => {
     );
     expect(sortStrings(shape.keys)).toEqual(
       sortStrings([
-        ...new Set([
-          ...Object.keys(definition.properties!),
-          ...Object.keys(extension.properties!),
-          "clarificationCandidates",
-        ]),
+        ...Object.keys(definition.properties!),
+        ...Object.keys(extension.properties!),
+        ...Object.keys(candidatesExtension.properties!),
       ]),
     );
     expect(sortStrings(shape.required)).toEqual(

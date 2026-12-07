@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as pdfjsLib from "pdfjs-dist";
 import { getDownloadUrl } from "@/features/assets/api/assetApi";
+import { buildCandidateSelectionPrompt } from "./clarification_candidate_prompt";
 import type { ClarificationCandidate } from "@/shared/contracts/browser_run_v1";
 import {
   AssistantResponseView,
@@ -46,29 +47,84 @@ const makeClarificationResponse = (
   verificationSummary: [],
 });
 
-const stubPdfJsSuccess = (numPages = 100) => {
+const stubPdfJsSuccess = (
+  numPages = 100,
+  options?: { rejectDestroy?: boolean },
+) => {
+  const cancel = vi.fn();
   const getPage = vi.fn(async () => ({
     getViewport: ({ scale }: { scale: number }) => ({
       width: 600 * scale,
       height: 800 * scale,
     }),
     render: () => ({
-      cancel: vi.fn(),
+      cancel,
       promise: Promise.resolve(),
     }),
   }));
-  const destroy = vi.fn(async () => {});
+  const docDestroy = vi.fn(async () => {});
+  const taskDestroy = vi.fn(() =>
+    options?.rejectDestroy
+      ? Promise.reject(new Error("teardown rejected"))
+      : Promise.resolve(),
+  );
 
   mockedGetDocument.mockImplementation(
     () =>
       ({
-        promise: Promise.resolve({ numPages, getPage, destroy }),
-        destroy: vi.fn(async () => {}),
+        promise: Promise.resolve({ numPages, getPage, destroy: docDestroy }),
+        destroy: taskDestroy,
       }) as unknown as ReturnType<typeof pdfjsLib.getDocument>,
   );
 
-  return { getPage, destroy };
+  return { getPage, docDestroy, taskDestroy, cancel };
 };
+
+describe("buildCandidateSelectionPrompt", () => {
+  it("파일명·단원명 메타데이터를 포함하지 않고 선택한 쪽과 숫자 문제 번호만 생성한다", () => {
+    expect(
+      buildCandidateSelectionPrompt({
+        assetId: "6",
+        fileName: "52쪽_워크북.pdf",
+        pageNumber: 2,
+        unitTitle: "2단원 급수",
+        problemNumber: "34",
+      }),
+    ).toBe("2쪽 34번 풀어주세요");
+
+    expect(
+      buildCandidateSelectionPrompt({
+        assetId: "6",
+        fileName: "12~16쪽.pdf",
+        pageNumber: 2,
+        unitTitle: null,
+        problemNumber: "34번",
+      }),
+    ).toBe("2쪽 34번 풀어주세요");
+
+    expect(
+      buildCandidateSelectionPrompt({
+        assetId: "6",
+        fileName: "3번 기출.pdf",
+        pageNumber: 2,
+        unitTitle: "3단원",
+        problemNumber: "34",
+      }),
+    ).toBe("2쪽 34번 풀어주세요");
+  });
+
+  it("Brain의 페이지 전용 후보(problemNumber: '2쪽')는 페이지 전용 문구로 유지한다", () => {
+    expect(
+      buildCandidateSelectionPrompt({
+        assetId: "6",
+        fileName: "workbook.pdf",
+        pageNumber: 2,
+        unitTitle: null,
+        problemNumber: "2쪽",
+      }),
+    ).toBe("2쪽 풀어주세요");
+  });
+});
 
 describe("ClarificationCandidateList", () => {
   beforeEach(() => {
@@ -153,7 +209,9 @@ describe("ClarificationCandidateList", () => {
     });
   });
 
-  it("삭제되었거나 다운로드/렌더에 실패한 파일은 썸네일 없이 텍스트만 표시하고 signed URL을 로그에 남기지 않는다", async () => {
+  it("삭제·다운로드 불가 파일은 텍스트만 유지하고 선택 불가 처리하되, 유효 자산의 PDF 렌더 실패는 선택 가능 상태를 유지한다", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     mockedGetDownloadUrl.mockImplementation(async (assetId) => {
       if (assetId === 202) {
@@ -166,7 +224,8 @@ describe("ClarificationCandidateList", () => {
         result: {
           assetId: 303,
           fileName: "깨진파일.pdf",
-          downloadUrl: "https://storage.example.test/signed/303.pdf?sig=TOPSECRET",
+          downloadUrl:
+            "https://storage.example.test/signed/303.pdf?sig=TOPSECRET",
           expiresAt: "2026-12-06T01:00:00Z",
         },
       };
@@ -211,6 +270,7 @@ describe("ClarificationCandidateList", () => {
       <AssistantResponseView
         response={makeClarificationResponse(candidates)}
         availableAssetIds={new Set(["202", "303"])}
+        onSelectClarificationCandidate={onSelect}
       />,
     );
 
@@ -231,14 +291,99 @@ describe("ClarificationCandidateList", () => {
       expect(region.querySelectorAll("canvas")).toHaveLength(0);
     });
 
+    // 삭제된 파일(999)과 다운로드 실패(202)는 비활성화되며 클릭해도 선택 콜백을 부르지 않는다.
+    const deletedButton = screen.getByRole("button", {
+      name: "삭제된_문제집.pdf, 1단원, 5쪽, 12번 (삭제된 파일, 선택할 수 없음)",
+    });
+    const unresolvableButton = screen.getByRole("button", {
+      name: "만료된_문제집.pdf, 9쪽, 12번 (사용할 수 없는 파일, 선택할 수 없음)",
+    });
+    const renderFailedValidButton = screen.getByRole("button", {
+      name: "깨진파일.pdf, 3단원, 3쪽, 12번 선택",
+    });
+
+    expect(deletedButton).toBeDisabled();
+    expect(deletedButton).toHaveAttribute("data-candidate-unavailable", "true");
+    expect(unresolvableButton).toBeDisabled();
+    expect(unresolvableButton).toHaveAttribute(
+      "data-candidate-unavailable",
+      "true",
+    );
+    // 유효한 자산의 썸네일 렌더 오류는 선택 가능 상태를 유지한다.
+    expect(renderFailedValidButton).toBeEnabled();
+
+    await user.click(deletedButton);
+    await user.click(unresolvableButton);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    await user.click(renderFailedValidButton);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect).toHaveBeenCalledWith(candidates[2]);
+
     for (const call of errorSpy.mock.calls) {
       expect(JSON.stringify(call)).not.toContain("TOPSECRET");
     }
   });
 
+  it("언마운트 시 loadingTask.destroy를 1회만 호출하고 거부된 정리 프로미스를 안전하게 처리한다", async () => {
+    const { getPage, docDestroy, taskDestroy } = stubPdfJsSuccess(10, {
+      rejectDestroy: true,
+    });
+    mockedGetDownloadUrl.mockResolvedValue({
+      isSuccess: true,
+      code: "COMMON200",
+      message: "ok",
+      result: {
+        assetId: 101,
+        fileName: "미적분.pdf",
+        downloadUrl: "https://storage.example.test/signed/101.pdf",
+        expiresAt: "2026-12-06T01:00:00Z",
+      },
+    });
+
+    const { unmount } = render(
+      <AssistantResponseView
+        response={makeClarificationResponse([
+          {
+            assetId: "101",
+            fileName: "미적분.pdf",
+            pageNumber: 4,
+            unitTitle: null,
+            problemNumber: "4쪽",
+          },
+        ])}
+        availableAssetIds={new Set(["101"])}
+      />,
+    );
+
+    // 페이지 전용 후보("4쪽")는 "4쪽번"으로 중복 표기하지 않는다.
+    const button = screen.getByRole("button", { name: "미적분.pdf, 4쪽 선택" });
+    expect(button).not.toHaveTextContent("4쪽번");
+
+    await waitFor(() => {
+      expect(getPage).toHaveBeenCalledWith(4);
+    });
+
+    unmount();
+    expect(taskDestroy).toHaveBeenCalledTimes(1);
+    expect(docDestroy).not.toHaveBeenCalled();
+  });
+
   it("키보드(Enter) 및 클릭으로 후보를 선택할 수 있고, disabled 상태에서는 선택을 막는다", async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
+    stubPdfJsSuccess(20);
+    mockedGetDownloadUrl.mockResolvedValue({
+      isSuccess: true,
+      code: "COMMON200",
+      message: "ok",
+      result: {
+        assetId: 101,
+        fileName: "확통.pdf",
+        downloadUrl: "https://storage.example.test/signed/101.pdf",
+        expiresAt: "2026-12-06T01:00:00Z",
+      },
+    });
     const candidate: ClarificationCandidate = {
       assetId: "101",
       fileName: "확통.pdf",
@@ -250,7 +395,7 @@ describe("ClarificationCandidateList", () => {
     const { rerender } = render(
       <AssistantResponseView
         response={makeClarificationResponse([candidate])}
-        availableAssetIds={new Set()}
+        availableAssetIds={new Set(["101"])}
         onSelectClarificationCandidate={onSelect}
       />,
     );
@@ -266,7 +411,7 @@ describe("ClarificationCandidateList", () => {
     rerender(
       <AssistantResponseView
         response={makeClarificationResponse([candidate])}
-        availableAssetIds={new Set()}
+        availableAssetIds={new Set(["101"])}
         onSelectClarificationCandidate={onSelect}
         candidateSelectionDisabled={true}
       />,

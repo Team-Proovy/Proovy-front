@@ -12,6 +12,8 @@ const parsePositiveAssetId = (raw: string | number): number | null => {
 const formatProblemNumber = (problemNumber: string): string => {
   const trimmed = problemNumber.trim();
   if (!trimmed) return "";
+  // Brain의 페이지 전용 후보("2쪽" 등)는 쪽 표시와 중복되므로 문제 번호로 중복 표기하지 않는다.
+  if (/^\d+\s*(쪽|페이지|p\.?)$/i.test(trimmed)) return "";
   return trimmed.endsWith("번") ? trimmed : `${trimmed}번`;
 };
 
@@ -21,7 +23,10 @@ const buildCandidateKey = (
 ): string =>
   `${candidate.assetId}:${candidate.pageNumber}:${candidate.problemNumber ?? ""}:${index}`;
 
-const buildCandidateAriaLabel = (candidate: ClarificationCandidate): string => {
+const buildCandidateAriaLabel = (
+  candidate: ClarificationCandidate,
+  unavailableReason: string | null,
+): string => {
   const parts = [candidate.fileName];
   if (candidate.unitTitle) parts.push(candidate.unitTitle);
   parts.push(`${candidate.pageNumber}쪽`);
@@ -29,13 +34,16 @@ const buildCandidateAriaLabel = (candidate: ClarificationCandidate): string => {
     const label = formatProblemNumber(candidate.problemNumber);
     if (label) parts.push(label);
   }
+  if (unavailableReason) {
+    return `${parts.join(", ")} (${unavailableReason}, 선택할 수 없음)`;
+  }
   return `${parts.join(", ")} 선택`;
 };
 
 interface ClarificationCandidateListProps {
   candidates: readonly ClarificationCandidate[];
   onSelectCandidate?: (candidate: ClarificationCandidate) => void;
-  /** 현재 노트에 존재하는 활성 자산 ID 집합. 전달된 경우 목록에 없는 자산은 삭제된 파일로 간주해 텍스트만 그린다. */
+  /** 현재 노트에 존재하는 활성 자산 ID 집합. 전달된 경우 목록에 없는 자산은 삭제된 파일로 간주해 텍스트만 표시하고 선택을 비활성화한다. */
   availableAssetIds?: ReadonlySet<string>;
   disabled?: boolean;
 }
@@ -47,7 +55,8 @@ type AssetUrlEntry =
 /**
  * 되묻기 구조화 후보 목록.
  * 각 후보 카드에 파일명·단원·쪽·번호와 `pdf.js` 단일 페이지 썸네일을 표시한다.
- * 삭제되었거나 다운로드·렌더에 실패한 파일은 썸네일 없이 텍스트만 표시한다.
+ * - 삭제되었거나 다운로드할 수 없는 자산은 텍스트만 유지하고 선택 불가 상태로 표시해 뷰어 이동·POST를 막는다.
+ * - 유효한 자산의 PDF 캔버스 렌더 실패는 썸네일만 생략하고 후보 선택 가능 상태는 유지한다.
  */
 export const ClarificationCandidateList = ({
   candidates,
@@ -123,14 +132,24 @@ export const ClarificationCandidateList = ({
         {candidates.map((candidate, index) => {
           const key = buildCandidateKey(candidate, index);
           const assetIdStr = String(candidate.assetId);
+          const hasValidAssetId = parsePositiveAssetId(assetIdStr) !== null;
           const isKnownMissing =
             availableAssetIds !== undefined &&
             !availableAssetIds.has(assetIdStr);
           const urlEntry = assetUrls[assetIdStr];
+          const isUnresolvable =
+            !hasValidAssetId || urlEntry?.status === "unavailable";
+          const isAssetUnavailable = isKnownMissing || isUnresolvable;
+          const unavailableReason = isKnownMissing
+            ? "삭제된 파일"
+            : isUnresolvable
+              ? "사용할 수 없는 파일"
+              : null;
           const canRenderThumbnail =
-            !isKnownMissing &&
+            !isAssetUnavailable &&
             !failedThumbnails[key] &&
             urlEntry?.status === "ready";
+          const isButtonDisabled = disabled || isAssetUnavailable;
           const problemLabel = candidate.problemNumber
             ? formatProblemNumber(candidate.problemNumber)
             : "";
@@ -139,11 +158,21 @@ export const ClarificationCandidateList = ({
             <li key={key}>
               <button
                 type="button"
-                disabled={disabled}
-                aria-label={buildCandidateAriaLabel(candidate)}
+                disabled={isButtonDisabled}
+                aria-disabled={isButtonDisabled || undefined}
+                aria-label={buildCandidateAriaLabel(
+                  candidate,
+                  unavailableReason,
+                )}
                 data-candidate-asset-id={assetIdStr}
                 data-candidate-page={candidate.pageNumber}
-                onClick={() => onSelectCandidate?.(candidate)}
+                data-candidate-unavailable={
+                  isAssetUnavailable ? "true" : undefined
+                }
+                onClick={() => {
+                  if (isButtonDisabled) return;
+                  onSelectCandidate?.(candidate);
+                }}
                 className="flex w-full cursor-pointer items-start gap-3 rounded-[10px] border border-[#D1D6DE] bg-[#F8FAFC] p-2.5 text-left transition-colors hover:border-[#2A6AFF] hover:bg-[#EFF5FF] focus-visible:ring-2 focus-visible:ring-[#2A6AFF] focus-visible:ring-offset-1 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {canRenderThumbnail && (
@@ -170,6 +199,11 @@ export const ClarificationCandidateList = ({
                         <span aria-hidden="true">·</span>
                         <span>{problemLabel}</span>
                       </>
+                    )}
+                    {unavailableReason && (
+                      <span className="rounded bg-[#F3F4F6] px-1.5 py-0.5 text-[11px] font-medium text-[#6B7280]">
+                        {unavailableReason}
+                      </span>
                     )}
                   </div>
                 </div>

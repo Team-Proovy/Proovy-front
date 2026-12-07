@@ -79,9 +79,9 @@ const withDuplicates = (frames: BrowserFrame[]) =>
     ...frames.slice(0, index).reverse(),
   ]);
 
-describe("runReducer — fixture 19개 시나리오", () => {
-  it("valid stream fixture가 19개다(v1 10 + v1.1 7 + v1.2 2)", () => {
-    expect(streams).toHaveLength(19);
+describe("runReducer — fixture 20개 시나리오", () => {
+  it("valid stream fixture가 20개다(v1 10 + v1.1 7 + v1.2 2 + v1.3 1)", () => {
+    expect(streams).toHaveLength(20);
   });
 
   describe.each(streamNames)("%s", (name) => {
@@ -106,6 +106,10 @@ describe("runReducer — fixture 19개 시나리오", () => {
           assistantMessageId: lastFrame.payload.assistantMessageId,
           responseDisposition: lastFrame.payload.responseDisposition,
           clarificationReason: lastFrame.payload.clarificationReason ?? null,
+          ...(lastFrame.payload.clarificationCandidates &&
+            lastFrame.payload.clarificationCandidates.length > 0 && {
+              clarificationCandidates: lastFrame.payload.clarificationCandidates,
+            }),
           assistantResponse: lastFrame.payload.assistantResponse,
           verificationSummary: lastFrame.payload.verificationSummary ?? [],
           responseKind: lastFrame.payload.responseKind ?? null,

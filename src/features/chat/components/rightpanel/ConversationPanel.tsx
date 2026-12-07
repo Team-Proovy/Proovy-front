@@ -15,6 +15,7 @@ import {
 import { resolveUploadErrorMessage } from "@/features/assets/utils/uploadErrorMessage";
 import type { AssetInfo } from "@/features/notes/api/notes_types";
 import { isUuid } from "@/features/run/api";
+import { buildCandidateSelectionPrompt } from "@/features/run/components/response/clarification_candidate_prompt";
 import { useStorageStore } from "@/features/storage/store/useStorageStore";
 import type { ClarificationCandidate } from "@/shared/contracts/browser_run_v1";
 import { showErrorToast } from "@/shared/lib/toast";
@@ -51,23 +52,6 @@ const toUploadableFile = (attachment: Attachment): File | null => {
     return new File([attachment.blob], fileName, { type: mimeType });
   }
   return null;
-};
-
-const buildCandidateSelectionPrompt = (
-  candidate: ClarificationCandidate,
-): string => {
-  const parts: string[] = [candidate.fileName];
-  if (candidate.unitTitle) {
-    parts.push(`(${candidate.unitTitle})`);
-  }
-  parts.push(`${Math.max(1, candidate.pageNumber)}쪽`);
-  if (candidate.problemNumber) {
-    const trimmed = candidate.problemNumber.trim();
-    if (trimmed) {
-      parts.push(trimmed.endsWith("번") ? trimmed : `${trimmed}번`);
-    }
-  }
-  return `${parts.join(" ")} 풀어주세요`;
 };
 
 interface ConversationPanelProps {
@@ -188,19 +172,22 @@ export const ConversationPanel = ({
   ) => {
     if (isCandidateSelectionDisabled) return;
 
+    const assetIdStr = String(candidate.assetId);
+    if (availableAssetIds && !availableAssetIds.has(assetIdStr)) return;
+
+    const numericAssetId = parsePositiveAssetId(assetIdStr);
+    if (numericAssetId === null) return;
+
     const targetPage = Math.max(1, Math.floor(candidate.pageNumber) || 1);
-    const numericAssetId = parsePositiveAssetId(candidate.assetId);
     const capturedFocus = {
-      noteAssetId: String(candidate.assetId),
+      noteAssetId: String(numericAssetId),
       page: targetPage,
     };
 
-    if (numericAssetId !== null) {
-      if (onOpenViewerAt) {
-        onOpenViewerAt(numericAssetId, targetPage);
-      } else {
-        useStorageStore.getState().openViewerAtPage(numericAssetId, targetPage);
-      }
+    if (onOpenViewerAt) {
+      onOpenViewerAt(numericAssetId, targetPage);
+    } else {
+      useStorageStore.getState().openViewerAtPage(numericAssetId, targetPage);
     }
 
     send({
