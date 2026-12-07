@@ -13,6 +13,7 @@ import {
   getCursorCases,
   getStreamFixture,
   listStreamFixtures,
+  readContractJson,
 } from "@/test/contracts/browser_run_fixtures";
 import {
   createInitialRunState,
@@ -79,9 +80,16 @@ const withDuplicates = (frames: BrowserFrame[]) =>
     ...frames.slice(0, index).reverse(),
   ]);
 
-describe("runReducer — fixture 20개 시나리오", () => {
-  it("valid stream fixture가 20개다(v1 10 + v1.1 7 + v1.2 2 + v1.3 1)", () => {
-    expect(streams).toHaveLength(20);
+describe("runReducer — manifest valid stream 시나리오", () => {
+  it("manifest에 등록된 모든 valid stream fixture를 읽는다", () => {
+    const manifest = readContractJson<{ files: Record<string, string> }>(
+      "manifest.json",
+    );
+    const manifestStreams = Object.keys(manifest.files).filter((filePath) =>
+      filePath.startsWith("browser-run-v1/streams/valid/"),
+    );
+    expect(manifestStreams.length).toBeGreaterThanOrEqual(20);
+    expect(streams).toHaveLength(manifestStreams.length);
   });
 
   describe.each(streamNames)("%s", (name) => {

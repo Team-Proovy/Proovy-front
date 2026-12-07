@@ -2823,9 +2823,11 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
         },
       );
 
-      const candidateButton = await screen.findByRole("button", {
-        name: "52쪽_워크북.pdf, 2단원 급수, 2쪽, 34번 선택",
-      });
+      const candidateButton = await screen.findByRole(
+        "button",
+        { name: "52쪽_워크북.pdf, 2단원 급수, 2쪽, 34번 선택" },
+        { timeout: 5000 },
+      );
       const deletedCandidateButton = screen.getByRole("button", {
         name: "deleted.pdf, 삭제된 단원, 5쪽, 34번 (삭제된 파일, 선택할 수 없음)",
       });
@@ -2859,6 +2861,146 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     } finally {
       server.events.removeListener("request:start", onRequestStart);
     }
+  });
+
+  it("되묻기 후보의 다운로드 확인이 지연된 404로 실패할 때 확인 중·실패 후 모두 뷰어 이동과 POST를 차단한다", async () => {
+    const delayed404HistoryPage = {
+      noteId: "2",
+      activeRun: null,
+      nextBefore: null,
+      messages: [
+        {
+          messageId: "11111111-1111-4111-8111-111111111112",
+          role: "user" as const,
+          status: "COMPLETED" as const,
+          runId: "22222222-2222-4222-8222-222222222223",
+          createdAt: "2026-12-06T00:00:00Z",
+          user: {
+            text: "34번 풀어줘",
+            latex: null,
+            requestedTasks: ["solve" as const],
+            requestedOutputs: ["text" as const],
+            turnAttachments: [],
+            viewerFocus: null,
+          },
+        },
+        {
+          messageId: "33333333-3333-4333-8333-333333333334",
+          role: "assistant" as const,
+          status: "COMPLETED" as const,
+          runId: "22222222-2222-4222-8222-222222222223",
+          createdAt: "2026-12-06T00:00:01Z",
+          assistant: {
+            responseDisposition: "clarification_only" as const,
+            clarificationReason: "ambiguous_target" as const,
+            clarificationCandidates: [
+              {
+                assetId: "7",
+                fileName: "stale_deleted.pdf",
+                pageNumber: 3,
+                unitTitle: "1단원",
+                problemNumber: "34",
+              },
+            ],
+            assistantResponse: {
+              plainText: "",
+              responsePages: [
+                {
+                  responsePageId: "p-clarify-2",
+                  presentation: "main" as const,
+                  resultBlocks: [
+                    {
+                      blockId: "b-clarify-2",
+                      kind: "notice" as const,
+                      body: "후보를 선택해 주세요.",
+                    },
+                  ],
+                },
+              ],
+            },
+            verificationSummary: [],
+            failure: null,
+            cancel: null,
+          },
+        },
+      ],
+    };
+
+    let releaseDownload404!: () => void;
+    const download404Gate = new Promise<void>((resolve) => {
+      releaseDownload404 = resolve;
+    });
+
+    const { user, posts, view } = renderApp(
+      "/app/chat/2?panel=storage",
+      {},
+      {
+        extraHandlers: [
+          http.get("*/api/conversations/2/messages", () =>
+            ok(delayed404HistoryPage),
+          ),
+          // stale noteDetail에는 assetId 7이 아직 남아 있는 상황
+          http.get("*/api/notes/2", () =>
+            ok({
+              noteId: 2,
+              title: "노트 2",
+              assets: [
+                {
+                  assetId: 7,
+                  fileName: "stale_deleted.pdf",
+                  fileType: "pdf",
+                  fileSize: 1024,
+                  indexStatus: "READY",
+                  indexedPages: 3,
+                  totalPages: 3,
+                  thumbnailUrl: null,
+                  createdAt: "2026-12-06T00:00:00Z",
+                },
+              ],
+            }),
+          ),
+          http.get("*/api/assets/7/download", async () => {
+            await download404Gate;
+            return HttpResponse.json(
+              { isSuccess: false, code: "ASSET4041", message: "not found" },
+              { status: 404 },
+            );
+          }),
+        ],
+      },
+    );
+
+    // 다운로드 응답이 오기 전(pending)에는 비활성화되어 뷰어 이동·POST가 발생하지 않는다.
+    const pendingButton = await screen.findByRole("button", {
+      name: "stale_deleted.pdf, 1단원, 3쪽, 34번 (파일 확인 중)",
+    });
+    expect(pendingButton).toBeDisabled();
+    expect(pendingButton).toHaveAttribute(
+      "data-candidate-eligibility",
+      "pending",
+    );
+    await user.click(pendingButton);
+    expect(posts()).toHaveLength(0);
+    expect(useStorageStore.getState().viewerFileId).toBeNull();
+
+    // 지연된 404 확정 후에도 비활성화 상태를 유지하며 뷰어 이동·POST가 발생하지 않는다.
+    releaseDownload404();
+    const unavailableButton = await screen.findByRole(
+      "button",
+      {
+        name: "stale_deleted.pdf, 1단원, 3쪽, 34번 (사용할 수 없는 파일, 선택할 수 없음)",
+      },
+      { timeout: 5000 },
+    );
+    expect(unavailableButton).toBeDisabled();
+    expect(unavailableButton).toHaveAttribute(
+      "data-candidate-eligibility",
+      "unavailable",
+    );
+    await user.click(unavailableButton);
+    expect(posts()).toHaveLength(0);
+    expect(useStorageStore.getState().viewerFileId).toBeNull();
+    view.unmount();
   });
 
   it("전송 시점 Viewer Focus 고정: 첨부 업로드 중 뷰어 페이지를 바꿔도 전송 시점의 파일·쪽을 유지한다", async () => {

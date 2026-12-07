@@ -177,23 +177,24 @@ describe("ClarificationCandidateList", () => {
     );
 
     const region = screen.getByRole("region", { name: "문제 후보 목록" });
-    const buttons = within(region).getAllByRole("button");
-    expect(buttons).toHaveLength(2);
-    expect(buttons[0]).toHaveAccessibleName(
-      "미적분_기출문제집.pdf, 1단원 수열의 극한, 18쪽, 34번 선택",
-    );
-    expect(buttons[1]).toHaveAccessibleName(
-      "미적분_기출문제집.pdf, 2단원 급수, 64쪽, 34번 선택",
-    );
-    expect(buttons[0]).toHaveTextContent("1단원 수열의 극한");
-    expect(buttons[0]).toHaveTextContent("18쪽");
-    expect(buttons[0]).toHaveTextContent("34번");
-
-    // 동일 assetId는 다운로드 URL을 1회만 요청한다.
     await waitFor(() => {
       expect(mockedGetDownloadUrl).toHaveBeenCalledTimes(1);
       expect(mockedGetDownloadUrl).toHaveBeenCalledWith(101);
     });
+
+    const buttons = within(region).getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    await waitFor(() => {
+      expect(buttons[0]).toHaveAccessibleName(
+        "미적분_기출문제집.pdf, 1단원 수열의 극한, 18쪽, 34번 선택",
+      );
+      expect(buttons[1]).toHaveAccessibleName(
+        "미적분_기출문제집.pdf, 2단원 급수, 64쪽, 34번 선택",
+      );
+    });
+    expect(buttons[0]).toHaveTextContent("1단원 수열의 극한");
+    expect(buttons[0]).toHaveTextContent("18쪽");
+    expect(buttons[0]).toHaveTextContent("34번");
 
     // 각 후보는 해당 쪽(18쪽, 64쪽)만 pdf.js로 직접 렌더링한다.
     await waitFor(() => {
@@ -357,7 +358,9 @@ describe("ClarificationCandidateList", () => {
     );
 
     // 페이지 전용 후보("4쪽")는 "4쪽번"으로 중복 표기하지 않는다.
-    const button = screen.getByRole("button", { name: "미적분.pdf, 4쪽 선택" });
+    const button = await screen.findByRole("button", {
+      name: "미적분.pdf, 4쪽 선택",
+    });
     expect(button).not.toHaveTextContent("4쪽번");
 
     await waitFor(() => {
@@ -400,7 +403,7 @@ describe("ClarificationCandidateList", () => {
       />,
     );
 
-    const button = screen.getByRole("button", {
+    const button = await screen.findByRole("button", {
       name: "확통.pdf, 경우의 수, 12쪽, 7번 선택",
     });
     button.focus();
@@ -420,6 +423,65 @@ describe("ClarificationCandidateList", () => {
     expect(button).toBeDisabled();
     await user.click(button);
     expect(onSelect).toHaveBeenCalledTimes(1);
+  });
+
+  it("다운로드 가능 여부 확인 중(delayed-404)에는 선택을 차단하고, 404 확정 후에도 텍스트만 남기고 차단 상태를 유지한다", async () => {
+    const user = userEvent.setup();
+    const onSelect = vi.fn();
+    let rejectDownload!: (reason?: unknown) => void;
+    mockedGetDownloadUrl.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDownload = reject;
+        }),
+    );
+
+    const candidate: ClarificationCandidate = {
+      assetId: "404",
+      fileName: "지연삭제.pdf",
+      pageNumber: 7,
+      unitTitle: "1단원",
+      problemNumber: "19",
+    };
+
+    render(
+      <AssistantResponseView
+        response={makeClarificationResponse([candidate])}
+        availableAssetIds={new Set(["404"])}
+        onSelectClarificationCandidate={onSelect}
+      />,
+    );
+
+    // 다운로드 응답 전(pending)에는 클릭이 차단된다.
+    const pendingButton = screen.getByRole("button", {
+      name: "지연삭제.pdf, 1단원, 7쪽, 19번 (파일 확인 중)",
+    });
+    expect(pendingButton).toBeDisabled();
+    expect(pendingButton).toHaveAttribute("aria-busy", "true");
+    expect(pendingButton).toHaveAttribute(
+      "data-candidate-eligibility",
+      "pending",
+    );
+    await user.click(pendingButton);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    // 지연된 404가 도착하면 텍스트는 유지하되 사용할 수 없는 파일로 비활성화된다.
+    rejectDownload(new Error("404 Not Found"));
+    const unavailableButton = await screen.findByRole("button", {
+      name: "지연삭제.pdf, 1단원, 7쪽, 19번 (사용할 수 없는 파일, 선택할 수 없음)",
+    });
+    expect(unavailableButton).toBeDisabled();
+    expect(unavailableButton).toHaveAttribute(
+      "data-candidate-eligibility",
+      "unavailable",
+    );
+    expect(unavailableButton).toHaveAttribute(
+      "data-candidate-unavailable",
+      "true",
+    );
+    expect(unavailableButton.querySelector("canvas")).toBeNull();
+    await user.click(unavailableButton);
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it("substantive 응답에서는 후보 목록을 그리지 않는다", () => {

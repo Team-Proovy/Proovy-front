@@ -23,9 +23,11 @@ const buildCandidateKey = (
 ): string =>
   `${candidate.assetId}:${candidate.pageNumber}:${candidate.problemNumber ?? ""}:${index}`;
 
+type CandidateEligibility = "eligible" | "pending" | "deleted" | "unavailable";
+
 const buildCandidateAriaLabel = (
   candidate: ClarificationCandidate,
-  unavailableReason: string | null,
+  eligibility: CandidateEligibility,
 ): string => {
   const parts = [candidate.fileName];
   if (candidate.unitTitle) parts.push(candidate.unitTitle);
@@ -34,10 +36,16 @@ const buildCandidateAriaLabel = (
     const label = formatProblemNumber(candidate.problemNumber);
     if (label) parts.push(label);
   }
-  if (unavailableReason) {
-    return `${parts.join(", ")} (${unavailableReason}, 선택할 수 없음)`;
+  switch (eligibility) {
+    case "deleted":
+      return `${parts.join(", ")} (삭제된 파일, 선택할 수 없음)`;
+    case "unavailable":
+      return `${parts.join(", ")} (사용할 수 없는 파일, 선택할 수 없음)`;
+    case "pending":
+      return `${parts.join(", ")} (파일 확인 중)`;
+    case "eligible":
+      return `${parts.join(", ")} 선택`;
   }
-  return `${parts.join(", ")} 선택`;
 };
 
 interface ClarificationCandidateListProps {
@@ -55,8 +63,9 @@ type AssetUrlEntry =
 /**
  * 되묻기 구조화 후보 목록.
  * 각 후보 카드에 파일명·단원·쪽·번호와 `pdf.js` 단일 페이지 썸네일을 표시한다.
+ * - 자산 다운로드 가능 여부가 확정될 때까지(`pending`) 뷰어 이동·POST를 막는다.
  * - 삭제되었거나 다운로드할 수 없는 자산은 텍스트만 유지하고 선택 불가 상태로 표시해 뷰어 이동·POST를 막는다.
- * - 유효한 자산의 PDF 캔버스 렌더 실패는 썸네일만 생략하고 후보 선택 가능 상태는 유지한다.
+ * - 유효한 자산(`eligible`)의 PDF 캔버스 렌더 실패는 썸네일만 생략하고 후보 선택 가능 상태는 유지한다.
  */
 export const ClarificationCandidateList = ({
   candidates,
@@ -137,19 +146,33 @@ export const ClarificationCandidateList = ({
             availableAssetIds !== undefined &&
             !availableAssetIds.has(assetIdStr);
           const urlEntry = assetUrls[assetIdStr];
-          const isUnresolvable =
-            !hasValidAssetId || urlEntry?.status === "unavailable";
-          const isAssetUnavailable = isKnownMissing || isUnresolvable;
-          const unavailableReason = isKnownMissing
-            ? "삭제된 파일"
-            : isUnresolvable
-              ? "사용할 수 없는 파일"
-              : null;
+
+          let eligibility: CandidateEligibility;
+          if (isKnownMissing) {
+            eligibility = "deleted";
+          } else if (!hasValidAssetId || urlEntry?.status === "unavailable") {
+            eligibility = "unavailable";
+          } else if (urlEntry?.status === "ready") {
+            eligibility = "eligible";
+          } else {
+            eligibility = "pending";
+          }
+
+          const isAssetUnavailable =
+            eligibility === "deleted" || eligibility === "unavailable";
+          const statusBadge =
+            eligibility === "deleted"
+              ? "삭제된 파일"
+              : eligibility === "unavailable"
+                ? "사용할 수 없는 파일"
+                : eligibility === "pending"
+                  ? "확인 중..."
+                  : null;
           const canRenderThumbnail =
-            !isAssetUnavailable &&
+            eligibility === "eligible" &&
             !failedThumbnails[key] &&
             urlEntry?.status === "ready";
-          const isButtonDisabled = disabled || isAssetUnavailable;
+          const isButtonDisabled = disabled || eligibility !== "eligible";
           const problemLabel = candidate.problemNumber
             ? formatProblemNumber(candidate.problemNumber)
             : "";
@@ -160,12 +183,11 @@ export const ClarificationCandidateList = ({
                 type="button"
                 disabled={isButtonDisabled}
                 aria-disabled={isButtonDisabled || undefined}
-                aria-label={buildCandidateAriaLabel(
-                  candidate,
-                  unavailableReason,
-                )}
+                aria-busy={eligibility === "pending" || undefined}
+                aria-label={buildCandidateAriaLabel(candidate, eligibility)}
                 data-candidate-asset-id={assetIdStr}
                 data-candidate-page={candidate.pageNumber}
+                data-candidate-eligibility={eligibility}
                 data-candidate-unavailable={
                   isAssetUnavailable ? "true" : undefined
                 }
@@ -200,9 +222,9 @@ export const ClarificationCandidateList = ({
                         <span>{problemLabel}</span>
                       </>
                     )}
-                    {unavailableReason && (
+                    {statusBadge && (
                       <span className="rounded bg-[#F3F4F6] px-1.5 py-0.5 text-[11px] font-medium text-[#6B7280]">
-                        {unavailableReason}
+                        {statusBadge}
                       </span>
                     )}
                   </div>
