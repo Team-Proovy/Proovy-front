@@ -99,29 +99,35 @@ jobs:
           RAW_NAVER_CLIENT_ID: ${{ vars.VITE_NAVER_CLIENT_ID || secrets.VITE_NAVER_CLIENT_ID }}
           RAW_NAVER_REDIRECT_URI: ${{ vars.VITE_NAVER_REDIRECT_URI || secrets.VITE_NAVER_REDIRECT_URI }}
         run: |
-          TRIMMED_HOSTING_SITE="$(printf '%s' "${RAW_FIREBASE_HOSTING_SITE}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          trim_edge_ws() {
+            printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
+          }
+          TRIMMED_HOSTING_SITE="$(trim_edge_ws "${RAW_FIREBASE_HOSTING_SITE}")"
           if [ -z "$TRIMMED_HOSTING_SITE" ] || [[ ! "$TRIMMED_HOSTING_SITE" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]]; then
             echo "::error::FIREBASE_HOSTING_SITE must be a valid Firebase Hosting site ID without interior whitespace for $TARGET_ENV, got: $RAW_FIREBASE_HOSTING_SITE"
             exit 1
           fi
-          if [ -z "${RAW_KAKAO_CLIENT_ID// }" ] || [ -z "${RAW_KAKAO_REDIRECT_URI// }" ]; then
-            echo "::error::VITE_KAKAO_CLIENT_ID and VITE_KAKAO_REDIRECT_URI are required for $TARGET_ENV"
+          TRIMMED_KAKAO_CLIENT_ID="$(trim_edge_ws "${RAW_KAKAO_CLIENT_ID}")"
+          TRIMMED_KAKAO_REDIRECT_URI="$(trim_edge_ws "${RAW_KAKAO_REDIRECT_URI}")"
+          if [ -z "$TRIMMED_KAKAO_CLIENT_ID" ] || [[ "$TRIMMED_KAKAO_CLIENT_ID" =~ [[:space:]] ]] || [ -z "$TRIMMED_KAKAO_REDIRECT_URI" ] || [[ "$TRIMMED_KAKAO_REDIRECT_URI" =~ [[:space:]] ]]; then
+            echo "::error::VITE_KAKAO_CLIENT_ID and VITE_KAKAO_REDIRECT_URI are required without interior whitespace for $TARGET_ENV"
             exit 1
           fi
           {
             echo "RESOLVED_FIREBASE_HOSTING_SITE=$TRIMMED_HOSTING_SITE"
-            echo "RESOLVED_KAKAO_CLIENT_ID=$RAW_KAKAO_CLIENT_ID"
-            echo "RESOLVED_KAKAO_REDIRECT_URI=$RAW_KAKAO_REDIRECT_URI"
+            echo "RESOLVED_KAKAO_CLIENT_ID=$TRIMMED_KAKAO_CLIENT_ID"
+            echo "RESOLVED_KAKAO_REDIRECT_URI=$TRIMMED_KAKAO_REDIRECT_URI"
           } >> "$GITHUB_ENV"
           if [ "$TARGET_ENV" = "staging" ]; then
             CANONICAL_STAGING_ORIGIN="https://${TRIMMED_HOSTING_SITE}.web.app"
-            NORMALIZED_APP_BASE_URL="${RAW_APP_BASE_URL%/}"
-            if [ -z "${NORMALIZED_APP_BASE_URL// }" ] || [ "$NORMALIZED_APP_BASE_URL" != "$CANONICAL_STAGING_ORIGIN" ]; then
+            NORMALIZED_APP_BASE_URL="$(trim_edge_ws "${RAW_APP_BASE_URL}")"
+            NORMALIZED_APP_BASE_URL="${NORMALIZED_APP_BASE_URL%/}"
+            if [ -z "$NORMALIZED_APP_BASE_URL" ] || [ "$NORMALIZED_APP_BASE_URL" != "$CANONICAL_STAGING_ORIGIN" ]; then
               echo "::error::VITE_APP_BASE_URL ($RAW_APP_BASE_URL) must match canonical staging Hosting origin $CANONICAL_STAGING_ORIGIN"
               exit 1
             fi
             EXPECTED_KAKAO_REDIRECT="${CANONICAL_STAGING_ORIGIN}/oauth/kakao/callback"
-            if [ "$RAW_KAKAO_REDIRECT_URI" != "$EXPECTED_KAKAO_REDIRECT" ]; then
+            if [ "$TRIMMED_KAKAO_REDIRECT_URI" != "$EXPECTED_KAKAO_REDIRECT" ]; then
               echo "::error::VITE_KAKAO_REDIRECT_URI ($RAW_KAKAO_REDIRECT_URI) must exactly match $EXPECTED_KAKAO_REDIRECT for staging"
               exit 1
             fi
@@ -131,14 +137,16 @@ jobs:
               echo "RESOLVED_NAVER_REDIRECT_URI="
             } >> "$GITHUB_ENV"
           else
-            if [ -z "${RAW_NAVER_CLIENT_ID// }" ] || [ -z "${RAW_NAVER_REDIRECT_URI// }" ]; then
-              echo "::error::VITE_NAVER_CLIENT_ID and VITE_NAVER_REDIRECT_URI are required for $TARGET_ENV"
+            TRIMMED_NAVER_CLIENT_ID="$(trim_edge_ws "${RAW_NAVER_CLIENT_ID}")"
+            TRIMMED_NAVER_REDIRECT_URI="$(trim_edge_ws "${RAW_NAVER_REDIRECT_URI}")"
+            if [ -z "$TRIMMED_NAVER_CLIENT_ID" ] || [[ "$TRIMMED_NAVER_CLIENT_ID" =~ [[:space:]] ]] || [ -z "$TRIMMED_NAVER_REDIRECT_URI" ] || [[ "$TRIMMED_NAVER_REDIRECT_URI" =~ [[:space:]] ]]; then
+              echo "::error::VITE_NAVER_CLIENT_ID and VITE_NAVER_REDIRECT_URI are required without interior whitespace for $TARGET_ENV"
               exit 1
             fi
             {
               echo "RESOLVED_APP_BASE_URL=$RAW_APP_BASE_URL"
-              echo "RESOLVED_NAVER_CLIENT_ID=$RAW_NAVER_CLIENT_ID"
-              echo "RESOLVED_NAVER_REDIRECT_URI=$RAW_NAVER_REDIRECT_URI"
+              echo "RESOLVED_NAVER_CLIENT_ID=$TRIMMED_NAVER_CLIENT_ID"
+              echo "RESOLVED_NAVER_REDIRECT_URI=$TRIMMED_NAVER_REDIRECT_URI"
             } >> "$GITHUB_ENV"
           fi
 

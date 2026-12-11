@@ -20,7 +20,9 @@ const extractStepRunBlock = (workflow: string, stepName: string): string => {
     throw new Error(`Step not found: ${stepName}`);
   }
   const rest = workflow.slice(start);
-  const runMatch = rest.match(/\n\s+run:\s*\|\n([\s\S]*?)(?=\n\s+- name:|\s*$)/);
+  const runMatch = rest.match(
+    /\n\s+run:\s*\|\n([\s\S]*?)(?=\n\s+- name:|\s*$)/,
+  );
   if (!runMatch) {
     throw new Error(`Multiline run block not found for step: ${stepName}`);
   }
@@ -109,7 +111,9 @@ describe("Deployment config contract (Task 2.32)", () => {
     expect(deployYml).toContain("vars.WIF_PROVIDER");
     expect(deployYml).toContain("vars.DEPLOY_SA_EMAIL");
     expect(deployYml).toContain("VITE_API_BASE_URL: ${{ env.SERVER_URL }}");
-    expect(deployYml).toContain("VITE_APP_BASE_URL: ${{ env.RESOLVED_APP_BASE_URL }}");
+    expect(deployYml).toContain(
+      "VITE_APP_BASE_URL: ${{ env.RESOLVED_APP_BASE_URL }}",
+    );
     expect(deployYml).toContain(
       "FIREBASE_HOSTING_SITE: ${{ env.RESOLVED_FIREBASE_HOSTING_SITE }}",
     );
@@ -192,10 +196,7 @@ describe("Deployment config contract (Task 2.32)", () => {
   });
 
   it("requires explicit FIREBASE_HOSTING_SITE distinct from project ID and preserves SPA fallback", () => {
-    const script = extractStepRunBlock(
-      deployYml,
-      "Deploy to Firebase Hosting",
-    );
+    const script = extractStepRunBlock(deployYml, "Deploy to Firebase Hosting");
     const workDir = mkdtempSync(path.join(tmpdir(), "proovy-deploy-site-"));
     try {
       const binDir = path.join(workDir, "bin");
@@ -236,7 +237,9 @@ describe("Deployment config contract (Task 2.32)", () => {
       );
       expect(validSite.status).toBe(0);
 
-      const updatedFirebase = JSON.parse(readFileSync(firebaseCopy, "utf8")) as {
+      const updatedFirebase = JSON.parse(
+        readFileSync(firebaseCopy, "utf8"),
+      ) as {
         hosting: { site?: string; rewrites: unknown[] };
       };
       expect(updatedFirebase.hosting.site).toBe("proovy-staging-web");
@@ -398,6 +401,71 @@ describe("Deployment config contract (Task 2.32)", () => {
         expect(malformed.status).not.toBe(0);
         expect(readFileSync(githubEnv, "utf8")).toBe("");
       }
+
+      // Reject tab-only / whitespace-only and interior-whitespace OAuth fields
+      // so workflow validation matches auth_api.ts `.trim()` behavior.
+      for (const badKakaoId of ["\t", " \t ", "kakao\tid", "kakao id"]) {
+        writeFileSync(githubEnv, "");
+        const stagingBadKakao = runBashBlock(script, {
+          GITHUB_ENV: githubEnv,
+          TARGET_ENV: "staging",
+          RAW_FIREBASE_HOSTING_SITE: "proovy-staging",
+          RAW_APP_BASE_URL: "https://proovy-staging.web.app",
+          RAW_KAKAO_CLIENT_ID: badKakaoId,
+          RAW_KAKAO_REDIRECT_URI:
+            "https://proovy-staging.web.app/oauth/kakao/callback",
+          RAW_NAVER_CLIENT_ID: "",
+          RAW_NAVER_REDIRECT_URI: "",
+        });
+        expect(stagingBadKakao.status).not.toBe(0);
+        expect(readFileSync(githubEnv, "utf8")).toBe("");
+      }
+
+      for (const [envOverrides] of [
+        [{ RAW_KAKAO_CLIENT_ID: "\t" }],
+        [{ RAW_KAKAO_REDIRECT_URI: "\t" }],
+        [{ RAW_NAVER_CLIENT_ID: "\t" }],
+        [{ RAW_NAVER_REDIRECT_URI: "\t" }],
+        [{ RAW_NAVER_CLIENT_ID: "naver\tid" }],
+      ] as const) {
+        writeFileSync(githubEnv, "");
+        const prodBadOAuth = runBashBlock(script, {
+          GITHUB_ENV: githubEnv,
+          TARGET_ENV: "production",
+          RAW_FIREBASE_HOSTING_SITE: "proovy-prod",
+          RAW_APP_BASE_URL: "https://proovy.ai.kr",
+          RAW_KAKAO_CLIENT_ID: "prod-kakao-id",
+          RAW_KAKAO_REDIRECT_URI: "https://proovy.ai.kr/oauth/kakao/callback",
+          RAW_NAVER_CLIENT_ID: "prod-naver-id",
+          RAW_NAVER_REDIRECT_URI: "https://proovy.ai.kr/oauth/naver/callback",
+          ...envOverrides,
+        });
+        expect(prodBadOAuth.status).not.toBe(0);
+      }
+
+      // Edge-trimmed valid OAuth fields are normalized cleanly (and staging still clears tab-only Naver).
+      writeFileSync(githubEnv, "");
+      const stagingTrimmedOk = runBashBlock(script, {
+        GITHUB_ENV: githubEnv,
+        TARGET_ENV: "staging",
+        RAW_FIREBASE_HOSTING_SITE: "\tproovy-staging\t",
+        RAW_APP_BASE_URL: "\thttps://proovy-staging.web.app/\t",
+        RAW_KAKAO_CLIENT_ID: "\tstaging-kakao-id\t",
+        RAW_KAKAO_REDIRECT_URI:
+          "\thttps://proovy-staging.web.app/oauth/kakao/callback\t",
+        RAW_NAVER_CLIENT_ID: "\t",
+        RAW_NAVER_REDIRECT_URI: "\t",
+      });
+      expect(stagingTrimmedOk.status).toBe(0);
+      const stagingTrimmedOut = readFileSync(githubEnv, "utf8");
+      expect(stagingTrimmedOut).toContain(
+        "RESOLVED_KAKAO_CLIENT_ID=staging-kakao-id\n",
+      );
+      expect(stagingTrimmedOut).toContain(
+        "RESOLVED_KAKAO_REDIRECT_URI=https://proovy-staging.web.app/oauth/kakao/callback\n",
+      );
+      expect(stagingTrimmedOut).toContain("RESOLVED_NAVER_CLIENT_ID=\n");
+      expect(stagingTrimmedOut).toContain("RESOLVED_NAVER_REDIRECT_URI=\n");
     } finally {
       rmSync(workDir, { recursive: true, force: true });
     }
