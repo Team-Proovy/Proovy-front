@@ -113,6 +113,11 @@ const ChatPageContent = ({ noteId }: { noteId: string }) => {
           <ConversationPanel
             conversation={conversation}
             noteNumber={Number(noteId)}
+            noteAssets={noteDetail?.assets}
+            onOpenViewerAt={(assetId, pageNumber) => {
+              useStorageStore.getState().openViewerAtPage(assetId, pageNumber);
+              handleTabChange("viewer", assetId);
+            }}
           />
         </div>
       </div>

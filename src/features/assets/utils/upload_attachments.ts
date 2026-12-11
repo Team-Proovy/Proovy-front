@@ -56,6 +56,7 @@ export const uploadAttachments = async (
       fileName: file.name,
       mimeType,
       fileSize: file.size,
+      purpose: "TURN_ATTACHMENT",
     });
 
     // 2. S3 업로드

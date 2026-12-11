@@ -1,47 +1,30 @@
-import { useState, useEffect, useCallback } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { getAssetDetail } from "../api/assetApi";
 import type { AssetDetailResponseData } from "../types/asset";
+import { isAssetIndexing } from "../utils/indexStatus";
+import { assetKeys } from "@/features/storage/hooks/useAssets";
 
-export const useAssetPolling = (assetId: number | null, interval = 3000) => {
-  const [asset, setAsset] = useState<AssetDetailResponseData | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+/**
+ * 단일 자산의 색인 상태(`indexStatus`) React Query 폴링 훅.
+ * `INDEXING` 상태일 때만 폴링하고, `READY`·`READY_WITH_LIMITATIONS`·`FAILED`·`NOT_INDEXED`·비대상이면 중단한다.
+ */
+export const useAssetPolling = (assetId: number | null, interval = 2000) => {
+  const query = useQuery<AssetDetailResponseData>({
+    queryKey: assetId !== null ? assetKeys.detail(assetId) : ["assets", "idle"],
+    queryFn: async () => {
+      const response = await getAssetDetail(assetId!);
+      return response.result;
+    },
+    enabled: assetId !== null && assetId > 0,
+    refetchInterval: (q) => (isAssetIndexing(q.state.data) ? interval : false),
+    refetchOnWindowFocus: false,
+  });
 
-  const fetchStatus = useCallback(async () => {
-    if (!assetId) return;
-
-    try {
-      const response = await getAssetDetail(assetId);
-      const data = response.result;
-      setAsset(data);
-
-      // OCR 상태가 'completed'거나 'failed'면 폴링 중단
-      if (data.ocrStatus === "completed" || data.ocrStatus === "failed") {
-        setIsLoading(false);
-        return;
-      }
-
-      // 아직 처리 중이면 설정된 간격(interval) 후에 다시 호출
-      setTimeout(fetchStatus, interval);
-    } catch (err) {
-      setError("자산 정보를 불러오는 중 오류가 발생했다.");
-      setIsLoading(false);
-    }
-  }, [assetId, interval]);
-
-  useEffect(() => {
-    if (assetId) {
-      setIsLoading(true);
-      setError(null);
-      fetchStatus();
-    }
-  }, [assetId, fetchStatus]);
-
+  const asset = query.data ?? null;
   return {
     asset,
-    isProcessing:
-      asset?.ocrStatus === "processing" || asset?.ocrStatus === "pending",
-    isLoading,
-    error,
+    isProcessing: isAssetIndexing(asset),
+    isLoading: query.isLoading,
+    error: query.error ? "자산 정보를 불러오는 중 오류가 발생했다." : null,
   };
 };

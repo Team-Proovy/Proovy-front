@@ -63,7 +63,11 @@ interface ChatInputProps {
   /** 요청 한도(Retry-After) 대기 등으로 지금은 보내지 않는다 */
   isSendBlocked?: boolean;
   /** 입력창에 되돌릴 질문(Server가 받지 않은 draft 등). `id`가 바뀔 때마다 입력창 내용을 이 text로 바꾼다. */
-  draftRestore?: { id: number; text: string } | null;
+  draftRestore?: {
+    id: number;
+    text: string;
+    attachments?: Attachment[];
+  } | null;
 }
 
 export interface ChatInputRunControl extends Omit<StopControl, "isCanceling"> {
@@ -102,6 +106,7 @@ export const ChatInput = ({
     attachments,
     addFiles,
     addCanvasImage,
+    restoreAttachments,
     removeAttachment,
     clearAttachments,
     openFilePicker,
@@ -241,6 +246,7 @@ export const ChatInput = ({
   // 그 사이 써 둔 draft는 지우지 않는다: 되돌린 질문을 앞에 붙이고 기존 내용(수식 field 포함)은 그대로 둔다.
   const restoreId = draftRestore?.id;
   const restoreText = draftRestore?.text;
+  const restoreAttachmentList = draftRestore?.attachments;
   useEffect(() => {
     if (restoreId === undefined || restoreText === undefined) return;
     const input = inputRef.current;
@@ -254,7 +260,10 @@ export const ChatInput = ({
       input.insertBefore(document.createElement("br"), first);
     }
     setHasContent(input.textContent?.trim().length !== 0);
-  }, [restoreId, restoreText, setHasContent]);
+    if (restoreAttachmentList && restoreAttachmentList.length > 0) {
+      restoreAttachments(restoreAttachmentList);
+    }
+  }, [restoreId, restoreText, restoreAttachmentList, setHasContent, restoreAttachments]);
 
   // 파일 선택 핸들러
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {

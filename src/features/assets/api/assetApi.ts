@@ -1,6 +1,7 @@
 import axios from "axios";
 import apiClient from "@/shared/api/client";
 import type {
+  UploadPolicyResponse,
   UploadUrlRequest,
   UploadUrlResponse,
   ConfirmUploadResponse,
@@ -25,13 +26,23 @@ export const getStorageInfo = async (
   return response.data;
 };
 
+// 업로드 정책 조회 (인증 불필요)
+export const getUploadPolicy = async (): Promise<UploadPolicyResponse> => {
+  const response = await apiClient.get<UploadPolicyResponse>(
+    "/api/assets/upload-policy",
+  );
+  return response.data;
+};
+
 // Presigned URL 발급 API
 export const getUploadUrl = async (
   params: UploadUrlRequest,
+  signal?: AbortSignal,
 ): Promise<UploadUrlResponse> => {
   const response = await apiClient.post<UploadUrlResponse>(
     "/api/assets/upload-url",
     params,
+    { signal },
   );
   return response.data;
 };
@@ -42,11 +53,13 @@ export const uploadToS3 = async (
   file: File,
   contentType?: string,
   onProgress?: (percentage: number) => void,
+  signal?: AbortSignal,
 ): Promise<void> => {
   await axios.put(uploadUrl, file, {
     headers: {
       "Content-Type": (contentType ?? file.type) || "application/octet-stream",
     },
+    signal,
     onUploadProgress: (e) => {
       if (e.total) {
         const percentage = Math.round((e.loaded / e.total) * 100);
@@ -62,10 +75,13 @@ export const uploadToS3 = async (
  */
 export const confirmUpload = async (
   assetId: number,
+  signal?: AbortSignal,
 ): Promise<ConfirmUploadResponse> => {
   // Path Parameter 형식에 맞춰 URL 구성
   const response = await apiClient.post<ConfirmUploadResponse>(
     `/api/assets/${assetId}/confirm`,
+    undefined,
+    { signal },
   );
   return response.data;
 };
@@ -76,10 +92,12 @@ export const confirmUpload = async (
  */
 export const getAssetDetail = async (
   assetId: number,
+  signal?: AbortSignal,
 ): Promise<AssetDetailResponse> => {
   // Path Parameter 형식: /api/assets/{assetId}
   const response = await apiClient.get<AssetDetailResponse>(
     `/api/assets/${assetId}`,
+    { signal },
   );
   return response.data;
 };

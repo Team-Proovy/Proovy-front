@@ -29,6 +29,7 @@ const FileTypeIcon = ({ mimeType }: { mimeType: string }) => {
 const RemoveButton = ({ onClick }: { onClick: () => void }) => (
   <button
     type="button"
+    aria-label="첨부 삭제"
     onClick={(e) => {
       e.stopPropagation();
       onClick();

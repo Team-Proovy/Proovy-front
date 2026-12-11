@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
+import axios from "axios";
 import { useQueryClient } from "@tanstack/react-query";
 import { StorageActionButtons } from "./StorageActionButtons";
 import { DeleteConfirmModal } from "./DeleteConfirmModal";
@@ -17,9 +18,16 @@ import {
   summarizeUploadError,
 } from "@/features/assets/utils/uploadErrorMessage";
 import {
-  isValidFileType,
+  validateFileAgainstPolicy,
+  formatUploadPolicyHint,
   FILE_ACCEPT,
 } from "@/features/assets/utils/fileValidation";
+import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
+import {
+  isAssetIndexing,
+  normalizeIndexStatus,
+  type AssetIndexStatus,
+} from "@/features/assets/utils/indexStatus";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
 import { showErrorToast } from "@/shared/lib/toast";
 
@@ -29,23 +37,10 @@ interface StorageFile {
   type: "upload" | "ai";
   fileUrl?: string;
   mimeType?: string;
-  ocrStatus?: "pending" | "processing" | "completed" | "failed";
+  indexStatus?: AssetIndexStatus | null;
+  indexedPages?: number | null;
+  totalPages?: number | null;
 }
-
-const normalizeOcrStatus = (
-  status: string | undefined | null,
-): StorageFile["ocrStatus"] => {
-  const normalized = status?.toLowerCase();
-  if (
-    normalized === "pending" ||
-    normalized === "processing" ||
-    normalized === "completed" ||
-    normalized === "failed"
-  ) {
-    return normalized;
-  }
-  return "pending";
-};
 
 interface StorageContentProps {
   noteId: string;
@@ -69,50 +64,57 @@ export const StorageContent = ({
   onTabChange,
 }: StorageContentProps) => {
   const queryClient = useQueryClient();
-  const [hasProcessingAssets, setHasProcessingAssets] = useState(false);
-  const { data: noteDetail, refetch } = useNoteDetail(noteId, undefined, {
-    refetchInterval: hasProcessingAssets ? 2000 : false, // 2초로 단축
-  });
-  const { uploadAsset } = useAssetUpload();
-  const [isUploading, setIsUploading] = useState(false);
-
-  // OCR 처리 중인 에셋이 있으면 폴링 활성화
-  useEffect(() => {
-    const isProcessing =
-      noteDetail?.assets?.some(
+  const { data: noteDetail } = useNoteDetail(noteId, undefined, {
+    refetchInterval: (query) => {
+      const assets = query.state.data?.assets;
+      return assets?.some(
         (asset) =>
           !!asset &&
-          (normalizeOcrStatus(asset.ocrStatus) === "pending" ||
-            normalizeOcrStatus(asset.ocrStatus) === "processing"),
-      ) ?? false;
-    setHasProcessingAssets(isProcessing);
+          (asset as { purpose?: string }).purpose !== "TURN_ATTACHMENT" &&
+          isAssetIndexing(asset),
+      )
+        ? 2000
+        : false;
+    },
+  });
+  const { uploadAsset } = useAssetUpload();
+  const policy = useUploadPolicy();
+  const [isUploading, setIsUploading] = useState(false);
+  const activeNoteRef = useRef(noteId);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
-    // 처리 중이던 에셋이 완료되면 한 번 더 갱신
-    if (!isProcessing && hasProcessingAssets) {
-      refetch();
-    }
-  }, [noteDetail, hasProcessingAssets, refetch]);
+  useEffect(() => {
+    activeNoteRef.current = noteId;
+    return () => {
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, [noteId]);
 
-  // BOX 파일 목록 (업로드된 자산)
-  const boxFiles = useMemo<StorageFile[]>(() => {
+  // Note Asset 목록 (TURN_ATTACHMENT 제외 — 목록과 용량 집계에 동일 기준 사용)
+  const noteAssets = useMemo(() => {
     if (!noteDetail?.assets) return [];
-    return noteDetail.assets.flatMap((asset) => {
-      if (!asset || typeof asset.assetId !== "number") {
-        return [];
-      }
-
-      return [
-        {
-          id: asset.assetId,
-          label: asset.fileName,
-          type: "upload" as const,
-          fileUrl: asset.thumbnailUrl ?? undefined,
-          mimeType: getMimeType(asset.fileType), // fileType -> mimeType 변환 적용
-          ocrStatus: normalizeOcrStatus(asset.ocrStatus),
-        },
-      ];
-    });
+    return noteDetail.assets.filter(
+      (asset) =>
+        !!asset &&
+        typeof asset.assetId === "number" &&
+        (asset as { purpose?: string }).purpose !== "TURN_ATTACHMENT",
+    );
   }, [noteDetail]);
+
+  // BOX 파일 목록 (업로드된 Note Asset만 표시)
+  const boxFiles = useMemo<StorageFile[]>(() => {
+    return noteAssets.map((asset) => ({
+      id: asset.assetId,
+      label: asset.fileName,
+      type: "upload" as const,
+      fileUrl: asset.thumbnailUrl ?? undefined,
+      mimeType: getMimeType(asset.fileType),
+      indexStatus: normalizeIndexStatus(asset.indexStatus),
+      indexedPages: asset.indexedPages ?? null,
+      totalPages: asset.totalPages ?? null,
+    }));
+  }, [noteAssets]);
 
   // THREAD 파일 목록 (AI 생성 파일)
   const threadFiles = useMemo<StorageFile[]>(() => {
@@ -136,7 +138,7 @@ export const StorageContent = ({
             type: "ai" as const,
             fileUrl: file.downloadUrl,
             mimeType: getMimeType(file.fileType), // fileType -> mimeType 변환 적용
-            ocrStatus: "completed" as const, // 생성된 파일은 OCR 완료 상태로 간주
+            indexStatus: null,
           },
         ];
       });
@@ -207,12 +209,13 @@ export const StorageContent = ({
   /* user duplicated declaration removed */
   const { setViewerFileId } = useStorageStore();
 
-  // 파일 업로드 핸들러
+  // 파일 업로드 핸들러 (좌측 보관함 업로드 = NOTE_ASSET)
   const handleFileSelect = async (file: File) => {
     if (!file) return;
 
-    if (!isValidFileType(file)) {
-      showErrorToast("PDF 또는 이미지 파일만 업로드 가능합니다.");
+    const check = validateFileAgainstPolicy(file, policy);
+    if (!check.valid) {
+      showErrorToast(check.message);
       return;
     }
 
@@ -236,19 +239,32 @@ export const StorageContent = ({
         return;
       }
 
-      const result = await uploadAsset(parsed, file);
+      uploadAbortRef.current?.abort();
+      const controller = new AbortController();
+      uploadAbortRef.current = controller;
+
+      const result = await uploadAsset(parsed, file, {
+        purpose: "NOTE_ASSET",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || activeNoteRef.current !== noteId) {
+        return;
+      }
 
       if (result?.assetId) {
         // 업로드 성공 시 쿼리 갱신
         await queryClient.refetchQueries({ queryKey: noteKeys.detail(noteId) });
-        // 선택적으로 뷰어로 바로 이동할 수도 있지만, 요구사항은 "서버로 파일 업로드" 임.
-        // 여기서는 업로드 후 목록에 표시되는 것이 우선.
       }
     } catch (err) {
+      if (uploadAbortRef.current?.signal.aborted || axios.isCancel(err)) {
+        return;
+      }
       console.error("파일 업로드 실패:", summarizeUploadError(err));
       showErrorToast(resolveUploadErrorMessage(err));
     } finally {
-      setIsUploading(false);
+      if (activeNoteRef.current === noteId) {
+        setIsUploading(false);
+      }
     }
   };
 
@@ -276,14 +292,13 @@ export const StorageContent = ({
     onTabChange("viewer", fileId);
   };
 
-  // 노트별 용량 제한은 512MB 고정
-  const totalLimitMB = 512;
+  // 노트별 용량 제한 (정책 기반, 기본 512MB)
+  const totalLimitMB = Math.round(policy.noteStorageLimitBytes / 1024 / 1024);
 
-  const usedBytes =
-    noteDetail?.assets?.reduce(
-      (acc, asset) => acc + (asset?.fileSize ?? 0),
-      0,
-    ) ?? 0;
+  const usedBytes = noteAssets.reduce(
+    (acc, asset) => acc + (asset?.fileSize ?? 0),
+    0,
+  );
 
   const usedMB = usedBytes / 1024 / 1024;
 
@@ -352,6 +367,7 @@ export const StorageContent = ({
                 onClick={openFileExplorer}
                 disabled={isUploading}
                 type="button"
+                title={formatUploadPolicyHint(policy)}
                 className="group flex cursor-pointer flex-col items-center justify-center gap-[16px] rounded-[12px] border-[0.5px] border-[#C6C6C6] bg-white px-[20px] py-[36px] shadow-[4px_4px_20px_0px_rgba(0,0,0,0.05)] transition-colors duration-700 hover:bg-[#2A6AFF33] active:bg-[#2A6AFF33] disabled:cursor-not-allowed disabled:opacity-50"
                 style={{
                   width: "240px",
@@ -383,7 +399,9 @@ export const StorageContent = ({
                   type={file.type}
                   thumbnailUrl={file.fileUrl}
                   mimeType={file.mimeType}
-                  ocrStatus={file.ocrStatus}
+                  indexStatus={file.indexStatus}
+                  indexedPages={file.indexedPages}
+                  totalPages={file.totalPages}
                   isSelected={selectedIds.includes(file.id)}
                   isSelectMode={isSelectMode}
                   onSelect={() => toggleIdSelection(file.id)}
@@ -416,7 +434,9 @@ export const StorageContent = ({
                   type={file.type}
                   thumbnailUrl={file.fileUrl}
                   mimeType={file.mimeType}
-                  ocrStatus={file.ocrStatus}
+                  indexStatus={file.indexStatus}
+                  indexedPages={file.indexedPages}
+                  totalPages={file.totalPages}
                   isSelected={selectedIds.includes(file.id)}
                   isSelectMode={isSelectMode}
                   onSelect={() => toggleIdSelection(file.id)}

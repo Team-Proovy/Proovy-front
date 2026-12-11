@@ -67,10 +67,16 @@ describe("valid fixture는 schema를 통과한다", () => {
     });
   });
 
-  it("fixture 로더가 모든 valid fixture를 타입을 붙여 읽는다", () => {
-    expect(listStreamFixtures()).toHaveLength(19);
-    expect(listResponseFixtures()).toHaveLength(29);
-    expect(listRequestFixtures()).toHaveLength(10);
+  it("fixture 로더가 manifest의 모든 valid fixture를 타입을 붙여 읽는다", () => {
+    const manifestStreams = readValidNames("streams/valid");
+    const manifestResponses = readValidNames("responses/valid");
+    const manifestRequests = readValidNames("requests/valid");
+    expect(manifestStreams.length).toBeGreaterThanOrEqual(20);
+    expect(manifestResponses.length).toBeGreaterThanOrEqual(29);
+    expect(manifestRequests.length).toBeGreaterThanOrEqual(10);
+    expect(listStreamFixtures()).toHaveLength(manifestStreams.length);
+    expect(listResponseFixtures()).toHaveLength(manifestResponses.length);
+    expect(listRequestFixtures()).toHaveLength(manifestRequests.length);
   });
 });
 

@@ -1,9 +1,13 @@
 import { useMemo } from "react";
 import { CircleAlert, MessageCircleQuestion } from "lucide-react";
-import { pickCompletionExtension } from "@/shared/contracts/browser_run_v1";
+import {
+  pickCompletionExtension,
+  type ClarificationCandidate,
+} from "@/shared/contracts/browser_run_v1";
 import { cn } from "@/shared/utils/cn";
 import type { CompletedAssistantResponse } from "./completed_response";
 import { ResponseAssuranceHeader } from "./AssuranceBadges";
+import { ClarificationCandidateList } from "./ClarificationCandidateList";
 import { ResponsePageSection } from "./ResponsePageSection";
 import { SolutionCheckList } from "./SolutionCheckList";
 import { VerificationSummaryView } from "./VerificationSummaryView";
@@ -50,6 +54,9 @@ const DispositionHeader = ({
 interface AssistantResponseViewProps {
   response: CompletedAssistantResponse;
   className?: string;
+  onSelectClarificationCandidate?: (candidate: ClarificationCandidate) => void;
+  availableAssetIds?: ReadonlySet<string>;
+  candidateSelectionDisabled?: boolean;
 }
 
 /**
@@ -66,6 +73,9 @@ interface AssistantResponseViewProps {
 export const AssistantResponseView = ({
   response,
   className,
+  onSelectClarificationCandidate,
+  availableAssetIds,
+  candidateSelectionDisabled,
 }: AssistantResponseViewProps) => {
   const { assistantResponse, responseDisposition } = response;
   const sourceLabels = useMemo(
@@ -113,6 +123,16 @@ export const AssistantResponseView = ({
           showLegacyVerification={!assurance}
         />
       ))}
+      {responseDisposition === "clarification_only" &&
+        response.clarificationCandidates &&
+        response.clarificationCandidates.length > 0 && (
+          <ClarificationCandidateList
+            candidates={response.clarificationCandidates}
+            onSelectCandidate={onSelectClarificationCandidate}
+            availableAssetIds={availableAssetIds}
+            disabled={candidateSelectionDisabled}
+          />
+        )}
       {assurance && (
         <SolutionCheckList solutionChecks={assurance.solutionChecks} />
       )}

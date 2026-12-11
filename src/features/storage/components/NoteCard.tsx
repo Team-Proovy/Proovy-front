@@ -5,11 +5,15 @@ import {
 } from "../../../shared/components/icons/StorageIcons";
 import { PdfPreview } from "@/shared/components/pdf-preview/PdfPreview";
 import {
+  formatAssetIndexStatusLabel,
+  normalizeIndexStatus,
+  type AssetIndexStatus,
+} from "@/features/assets/utils/indexStatus";
+import {
   getBadgeColor,
   getBadgeText,
   type AssetSourceType,
   type AssetCategoryType,
-  type OcrStatusType,
 } from "../utils/asset-mapper";
 
 import { useState, useEffect } from "react";
@@ -25,7 +29,9 @@ interface NoteCardProps {
   thumbnailUrl?: string | null; // 썸네일 URL (백엔드 제공)
   mimeType?: string;
   fileCategory?: AssetCategoryType;
-  ocrStatus?: OcrStatusType;
+  indexStatus?: AssetIndexStatus | string | null;
+  indexedPages?: number | null;
+  totalPages?: number | null;
   onClick?: () => void;
 }
 
@@ -38,12 +44,20 @@ export const NoteCard = ({
   onSelect,
   thumbnailUrl,
   mimeType,
-  ocrStatus = "completed",
+  indexStatus,
+  indexedPages,
+  totalPages,
   onClick,
 }: NoteCardProps) => {
   // 파일 출처에 따른 배지 정보
   const badgeText = getBadgeText(type);
   const badgeColor = getBadgeColor(type);
+  const normalizedIndexStatus = normalizeIndexStatus(indexStatus);
+  const indexStatusLabel = formatAssetIndexStatusLabel({
+    indexStatus: normalizedIndexStatus,
+    indexedPages,
+    totalPages,
+  });
 
   const [pdfDownloadUrl, setPdfDownloadUrl] = useState<string | null>(null);
   const [hasThumbnailError, setHasThumbnailError] = useState(false);
@@ -56,27 +70,44 @@ export const NoteCard = ({
 
   // 업로드된 PDF의 경우, 썸네일 URL이 깨질 수 있으므로 원본 다운로드 URL을 받아와서 미리보기를 띄운다.
   useEffect(() => {
-    if (type === "upload" && mimeType === "application/pdf") {
+    if (
+      type === "upload" &&
+      mimeType === "application/pdf" &&
+      normalizedIndexStatus !== "INDEXING"
+    ) {
+      let cancelled = false;
       const fetchUrl = async () => {
         try {
           const response = await getDownloadUrl(id);
-          setPdfDownloadUrl(response.result.downloadUrl);
-        } catch (error) {
-          console.error("PDF 다운로드 URL 조회 실패:", error);
+          if (!cancelled) {
+            setPdfDownloadUrl(response.result.downloadUrl);
+          }
+        } catch {
+          // 썸네일 fallback 아이콘을 유지한다.
         }
       };
-      fetchUrl();
+      void fetchUrl();
+      return () => {
+        cancelled = true;
+      };
     }
-  }, [id, type, mimeType]);
+  }, [id, type, mimeType, normalizedIndexStatus]);
 
   // 썸네일 렌더링 로직
   const renderThumbnail = () => {
-    // OCR 처리 중일 때
-    if (ocrStatus === "pending" || ocrStatus === "processing") {
+    // 색인 진행 중일 때
+    if (normalizedIndexStatus === "INDEXING") {
       return (
-        <div className="flex flex-col items-center gap-2">
-          <LoadingSpinner size={40} />
-          <p className="text-[12px] font-medium text-blue-600">로딩 중...</p>
+        <div className="flex flex-col items-center gap-2 px-2 text-center">
+          <LoadingSpinner size={36} />
+          <p
+            role="status"
+            aria-live="polite"
+            data-index-status="INDEXING"
+            className="text-[12px] font-medium text-[#2A6AFF]"
+          >
+            {indexStatusLabel ?? "분석 중..."}
+          </p>
         </div>
       );
     }
@@ -228,6 +259,23 @@ export const NoteCard = ({
           {badgeText}
         </span>
       </div>
+
+      {/* 색인 제한/실패 배지 */}
+      {(normalizedIndexStatus === "READY_WITH_LIMITATIONS" ||
+        normalizedIndexStatus === "FAILED") &&
+        indexStatusLabel && (
+          <div
+            role="status"
+            data-index-status={normalizedIndexStatus}
+            className={`absolute bottom-[46px] left-2 z-10 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+              normalizedIndexStatus === "FAILED"
+                ? "border border-[#F3B4B4] bg-[#FFF4F4] text-[#B42318]"
+                : "border border-[#F5D08A] bg-[#FFFBEB] text-[#9A5B00]"
+            }`}
+          >
+            {indexStatusLabel}
+          </div>
+        )}
 
       {/* 파일명 영역: Figma x=0, y=140, 240×40px */}
       <div

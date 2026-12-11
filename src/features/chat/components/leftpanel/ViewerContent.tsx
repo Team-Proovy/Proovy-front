@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import axios from "axios";
 import { useSearchParams } from "react-router-dom";
 import { getDownloadUrl } from "@/features/assets/api/assetApi";
 import { LoadingSpinner } from "@/shared/components/loading-spinner";
@@ -10,7 +11,11 @@ import {
   summarizeUploadError,
 } from "@/features/assets/utils/uploadErrorMessage";
 import { useStorageStore } from "@/features/storage/store/useStorageStore";
-import { FILE_ACCEPT } from "@/features/assets/utils/fileValidation";
+import {
+  FILE_ACCEPT,
+  validateFileAgainstPolicy,
+} from "@/features/assets/utils/fileValidation";
+import { useUploadPolicy } from "@/features/assets/hooks/useUploadPolicy";
 
 import { ViewerUploadCard } from "@/pages/components/ViewerUploadCard";
 import { FileRenderer } from "./FileRenderer";
@@ -34,18 +39,31 @@ export const ViewerContent = ({ noteId, fileId }: ViewerContentProps) => {
   const [, setSearchParams] = useSearchParams();
   const { setViewerFileId } = useStorageStore();
   const { uploadAsset } = useAssetUpload();
+  const policy = useUploadPolicy();
+  const activeNoteRef = useRef(noteId);
+  const uploadAbortRef = useRef<AbortController | null>(null);
 
-  // 파일 선택/드롭 핸들러
+  useEffect(() => {
+    activeNoteRef.current = noteId;
+    return () => {
+      uploadAbortRef.current?.abort();
+      uploadAbortRef.current = null;
+    };
+  }, [noteId]);
+
+  // 파일 선택/드롭 핸들러 (뷰어 업로드 = NOTE_ASSET)
   const handleFileSelect = async (file: File) => {
     if (!file) return;
 
-    const isValidType =
-      file.type === "application/pdf" || file.type.startsWith("image/");
-
-    if (!isValidType) {
-      showErrorToast("PDF 또는 이미지 파일만 업로드 가능합니다.");
+    const check = validateFileAgainstPolicy(file, policy);
+    if (!check.valid) {
+      showErrorToast(check.message);
       return;
     }
+
+    uploadAbortRef.current?.abort();
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
 
     try {
       setIsLoading(true);
@@ -56,7 +74,13 @@ export const ViewerContent = ({ noteId, fileId }: ViewerContentProps) => {
         return;
       }
 
-      const result = await uploadAsset(parsed, file);
+      const result = await uploadAsset(parsed, file, {
+        purpose: "NOTE_ASSET",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || activeNoteRef.current !== noteId) {
+        return;
+      }
 
       if (result?.assetId) {
         setViewerFileId(result.assetId);
@@ -68,12 +92,21 @@ export const ViewerContent = ({ noteId, fileId }: ViewerContentProps) => {
         // 업로드 성공 후 로딩 상태 해제는 activeFileId 변경에 의한 useEffect나 완료 시점에서 처리
       }
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        activeNoteRef.current !== noteId ||
+        axios.isCancel(err)
+      ) {
+        return;
+      }
       console.error("파일 업로드 실패:", summarizeUploadError(err));
       const msg = resolveUploadErrorMessage(err);
       showErrorToast(msg);
       setError(msg);
     } finally {
-      setIsLoading(false);
+      if (!controller.signal.aborted && activeNoteRef.current === noteId) {
+        setIsLoading(false);
+      }
     }
   };
 

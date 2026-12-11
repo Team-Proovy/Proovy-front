@@ -9,6 +9,7 @@ import {
   getHeartbeatFixture,
   getStreamFixture,
   listStreamFixtures,
+  readContractJson,
 } from "@/test/contracts/browser_run_fixtures";
 import {
   createSseParser,
@@ -54,8 +55,15 @@ const splitBlocks = (sse: string) =>
 const streamFixtures = listStreamFixtures();
 
 describe("readRunStream — fixture streams/valid", () => {
-  it("fixture는 19개다(v1 10 + v1.1 7 + v1.2 2)", () => {
-    expect(streamFixtures).toHaveLength(19);
+  it("manifest에 등록된 모든 valid stream fixture를 읽는다", () => {
+    const manifest = readContractJson<{ files: Record<string, string> }>(
+      "manifest.json",
+    );
+    const manifestStreams = Object.keys(manifest.files).filter((filePath) =>
+      filePath.startsWith("browser-run-v1/streams/valid/"),
+    );
+    expect(manifestStreams.length).toBeGreaterThanOrEqual(20);
+    expect(streamFixtures).toHaveLength(manifestStreams.length);
   });
 
   it.each(streamFixtures.map((fixture) => [fixture.name, fixture] as const))(

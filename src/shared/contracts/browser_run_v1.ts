@@ -2,7 +2,7 @@
  * browser-run-v1 공용 wire 타입 (S08 Front 공용)
  *
  * 계약 의미는 Proovy-server가 소유하고, 판정 기준은 proovy-brain artifact
- * `tests/fixtures/contracts/browser-run-v1`(consumer_version `browser-run-fixtures-v1.2`)이다.
+ * `tests/fixtures/contracts/browser-run-v1`(consumer_version `browser-run-fixtures-v1.3`)이다.
  * 이 파일은 그 schema(`browser-run.schema.json`, `terminal-v2/browser.schema.json`)를 TS로 옮긴 것이다.
  * 검증된 사본과 pin은 `src/test/contracts/brain/`에 있고, `browser_run_types.test.ts`가
  * 여기 enum·필드 목록이 schema와 같은지 검사한다. 계약이 바뀌면 pin을 먼저 올린 뒤 이 파일을 고친다.
@@ -16,7 +16,7 @@
 // 버전·고정 값
 // ---------------------------------------------------------------------------
 
-export const BROWSER_RUN_CONSUMER_VERSION = "browser-run-fixtures-v1.2";
+export const BROWSER_RUN_CONSUMER_VERSION = "browser-run-fixtures-v1.3";
 export const BROWSER_RUN_CONTRACT_VERSION = "browser-run-v1";
 /** 모든 durable frame의 `contractVersion` 값 */
 export const FRAME_CONTRACT_VERSION = "brain-source-v1";
@@ -185,6 +185,18 @@ export const CLARIFICATION_REASONS = [
   "page_range_unreadable",
 ] as const;
 export type ClarificationReason = (typeof CLARIFICATION_REASONS)[number];
+
+/**
+ * 되묻기 구조화 후보 항목 (Task 2.26 / 2.27 additive 확장).
+ * 후보 클릭 시 해당 자산·쪽으로 뷰어를 열고 viewerFocus를 고정해 새 run을 보낸다.
+ */
+export interface ClarificationCandidate {
+  assetId: string;
+  fileName: string;
+  pageNumber: number;
+  unitTitle?: string | null;
+  problemNumber: string;
+}
 
 /** run 실패 code (`run.failed`·상태·대화 조회 failure) */
 export const FAILURE_CODES = [
@@ -522,6 +534,7 @@ export interface AssistantCancel {
 export interface AssistantMessageContent extends CompletionExtension {
   responseDisposition: ResponseDisposition | null;
   clarificationReason: ClarificationReason | null;
+  clarificationCandidates?: ClarificationCandidate[] | null;
   assistantResponse: AssistantResponseV1 | null;
   verificationSummary: SolutionVerificationSummary[];
   failure: AssistantFailure | null;
@@ -1180,6 +1193,7 @@ export interface RunCanceledPayload {
 export interface RunCompletedPayload extends CompletionExtension {
   responseDisposition: ResponseDisposition;
   clarificationReason?: ClarificationReason | null;
+  clarificationCandidates?: ClarificationCandidate[] | null;
   assistantResponse: AssistantResponseV1;
   model: string;
   tier: ModelTier;

@@ -738,6 +738,7 @@ describe("객체 필드 목록", () => {
       [
         "responseDisposition",
         "clarificationReason",
+        "clarificationCandidates",
         "assistantResponse",
         "model",
         "tier",
@@ -987,6 +988,10 @@ describe("객체 필드 목록", () => {
       ["name", "value", "cond", "covers", "lhs", "rhs", "choice"],
       [],
     ),
+    ClarificationCandidate: shapeOf<wire.ClarificationCandidate>()(
+      ["assetId", "fileName", "pageNumber", "unitTitle", "problemNumber"],
+      ["assetId", "fileName", "pageNumber", "problemNumber"],
+    ),
   };
 
   const expectSameShape = (
@@ -1018,16 +1023,20 @@ describe("객체 필드 목록", () => {
     );
   });
 
-  it("AssistantMessageContent = 고유 필드 + CompletionExtension(allOf) 필드", () => {
+  it("AssistantMessageContent = 고유 필드 + CompletionExtension·ClarificationCandidatesExtension(allOf) 필드", () => {
     const definition = browserDef("AssistantMessageContent");
     const extension = browserDef("CompletionExtension");
-    expect(
-      (definition.allOf as unknown[]).map((node) => refName(node)),
-    ).toContain("CompletionExtension");
+    const candidatesExtension = browserDef("ClarificationCandidatesExtension");
+    const allOfRefs = (definition.allOf as unknown[]).map((node) =>
+      refName(node),
+    );
+    expect(allOfRefs).toContain("CompletionExtension");
+    expect(allOfRefs).toContain("ClarificationCandidatesExtension");
     const shape = shapeOf<wire.AssistantMessageContent>()(
       [
         "responseDisposition",
         "clarificationReason",
+        "clarificationCandidates",
         "assistantResponse",
         "verificationSummary",
         "failure",
@@ -1049,6 +1058,7 @@ describe("객체 필드 목록", () => {
       sortStrings([
         ...Object.keys(definition.properties!),
         ...Object.keys(extension.properties!),
+        ...Object.keys(candidatesExtension.properties!),
       ]),
     );
     expect(sortStrings(shape.required)).toEqual(

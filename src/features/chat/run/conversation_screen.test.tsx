@@ -22,6 +22,7 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
   it,
@@ -35,6 +36,11 @@ import type {
   RunCreatedFrame,
   TerminalFrame,
 } from "@/shared/contracts/browser_run_v1";
+import {
+  DEFAULT_UPLOAD_POLICY,
+  formatTurnAttachmentPolicyHint,
+  normalizeUploadPolicy,
+} from "@/features/assets/utils/fileValidation";
 import { useStorageStore } from "@/features/storage/store/useStorageStore";
 import { getStreamFixture } from "@/test/contracts/browser_run_fixtures";
 import { createBrowserRunMockServer } from "@/features/run/session/mocks";
@@ -110,8 +116,15 @@ beforeAll(() => {
     URL.revokeObjectURL = () => {};
   }
 });
+beforeEach(() => {
+  vi.stubGlobal(
+    "createImageBitmap",
+    vi.fn(async () => ({ width: 800, height: 600, close: () => {} })),
+  );
+});
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   server.resetHandlers();
   useStorageStore.getState().setViewerFileId(null);
   useStorageStore.getState().setViewerReady(false);
@@ -152,6 +165,8 @@ const createLegacyApi = () => {
       });
     if (pathname === "/api/notes/tools") return ok({ tools: [] });
     if (pathname === "/api/users/me") return ok({});
+    if (pathname === "/api/assets/upload-policy")
+      return ok(DEFAULT_UPLOAD_POLICY);
     return HttpResponse.json(
       { isSuccess: false, code: "COMMON404", message: "not found" },
       { status: 404 },
@@ -1280,48 +1295,254 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     }
   });
 
-  it("로컬 fallback 비활성 시 단일 사진 첨부도 Note Asset으로 업로드하지 않는다", async () => {
-    vi.stubEnv("VITE_ENABLE_LOCAL_PHOTO_FALLBACK", "false");
+  it("GET /api/assets/upload-policy(기본값과 다른 한도·합산 바이트)를 초과한 이미지·PDF·총량은 upload-url 호출 전에 차단한다", async () => {
     let uploadUrlCalled = false;
+    let policyFetched = false;
     const { user, posts } = renderApp(
       "/app/chat/2",
       {},
       {
         extraHandlers: [
+          http.get("*/api/assets/upload-policy", () => {
+            policyFetched = true;
+            return ok({
+              allowedMimeTypes: [
+                "application/pdf",
+                "image/png",
+                "image/jpeg",
+                "image/webp",
+              ],
+              allowedPurposes: ["NOTE_ASSET", "TURN_ATTACHMENT"],
+              pdf: {
+                maxFileSizeBytes: 2048,
+                maxFileSizeMb: 1,
+                maxPages: 100,
+              },
+              image: {
+                maxFileSizeBytes: 1024,
+                maxFileSizeMb: 1,
+                maxDimensionPx: 16384,
+                maxPixels: 40000000,
+              },
+              turnAttachment: {
+                maxAttachmentsPerTurn: 2,
+                maxTotalSizeBytes: 1500,
+                maxPdfPages: 20,
+              },
+              noteStorageLimitBytes: 536870912,
+            });
+          }),
           http.post("*/api/assets/upload-url", () => {
             uploadUrlCalled = true;
             return ok({
               assetId: 42,
               uploadUrl: "http://upload.test/42",
               expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
             });
           }),
         ],
       },
     );
     expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    await waitFor(() => expect(policyFetched).toBe(true));
 
     const fileInput = document.querySelector<HTMLInputElement>(
       'input[type="file"]',
     );
     if (!fileInput) throw new Error("파일 input 없음");
-    await user.upload(
-      fileInput,
-      new File([new Uint8Array(128)], "photo.png", { type: "image/png" }),
-    );
-    await typeQuestion(user, "fallback off 사진 질문");
-    await user.click(sendButton());
 
-    expect(
-      await screen.findByText(/#파일 멘션·@도구 선택은 아직 질문과 함께/),
-    ).toBeInTheDocument();
+    // 1. 개별 한도 초과 (이미지 > 1024, PDF > 2048)
+    const oversizedImage = new File([new Uint8Array(1025)], "big.png", {
+      type: "image/png",
+    });
+    const oversizedPdf = new File([new Uint8Array(2049)], "big.pdf", {
+      type: "application/pdf",
+    });
+    await user.upload(fileInput, [oversizedImage, oversizedPdf]);
+    expect(screen.queryByAltText("big.png")).not.toBeInTheDocument();
+    expect(screen.queryByText("big.pdf")).not.toBeInTheDocument();
+
+    // 2. 개별 한도는 통과(900B + 900B <= 1024)하지만 합산 maxTotalSizeBytes(1500B) 초과
+    const okImg1 = new File([new Uint8Array(900)], "part1.png", {
+      type: "image/png",
+    });
+    const okImg2 = new File([new Uint8Array(900)], "part2.png", {
+      type: "image/png",
+    });
+    await user.upload(fileInput, [okImg1, okImg2]);
+    expect(screen.getByAltText("part1.png")).toBeInTheDocument();
+    expect(screen.queryByAltText("part2.png")).not.toBeInTheDocument();
+
     expect(uploadUrlCalled).toBe(false);
     expect(posts()).toHaveLength(0);
   });
 
-  it("단일 사진 첨부 전송 시 현재 turn에만 viewerFocus를 보내고 다음 텍스트 질문엔 남기지 않는다", async () => {
-    vi.stubEnv("VITE_ENABLE_LOCAL_PHOTO_FALLBACK", "true");
+  it("confirm 응답에 UUID attachmentId가 누락되면 run을 보내지 않고 입력·첨부를 보존한다", async () => {
+    const { user, posts } = renderApp(
+      "/app/chat/2",
+      {},
+      {
+        extraHandlers: [
+          http.post("*/api/assets/upload-url", () =>
+            ok({
+              assetId: 42,
+              uploadUrl: "http://upload.test/42",
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
+            }),
+          ),
+          http.put("http://upload.test/42", () =>
+            new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/42/confirm", () =>
+            ok({
+              assetId: 42,
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              source: "upload",
+              fileName: "photo.png",
+              fileSize: 128,
+              mimeType: "image/png",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            }),
+          ),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    const fileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    if (!fileInput) throw new Error("파일 input 없음");
+
+    await user.upload(
+      fileInput,
+      new File([new Uint8Array(128)], "photo.png", { type: "image/png" }),
+    );
+    await typeQuestion(user, "UUID 누락 시 보존");
+    await user.click(sendButton());
+
+    await waitFor(() =>
+      expect(screen.getByAltText("photo.png")).toBeInTheDocument(),
+    );
+    expect(getInput().textContent).toBe("UUID 누락 시 보존");
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("부분 실패 후 재시도 시 이미 확정된 파일은 재발급 없이 재사용하고, 비동기 run 거절(RUN4291) 후에는 텍스트·첨부를 함께 복원한다", async () => {
+    const uploadedNames: string[] = [];
     const sentBodies: ConversationRunRequest[] = [];
+    const uuidA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const uuidB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    let failSecondConfirm = true;
+    const spyingApi: RunSessionOptions["api"] = {
+      ...api,
+      streamConversation: (request, options) => {
+        sentBodies.push(request);
+        return api.streamConversation(request, options);
+      },
+    };
+
+    let nextId = 100;
+    const idToUuid = new Map<number, string>();
+    const idToName = new Map<number, string>();
+
+    const { user, mock } = renderApp(
+      "/app/chat/2",
+      {},
+      {
+        sessionApi: spyingApi,
+        extraHandlers: [
+          http.post("*/api/assets/upload-url", async ({ request }) => {
+            const body = (await request.json()) as { fileName: string };
+            uploadedNames.push(body.fileName);
+            const id = ++nextId;
+            idToName.set(id, body.fileName);
+            idToUuid.set(id, body.fileName === "a.png" ? uuidA : uuidB);
+            return ok({
+              assetId: id,
+              uploadUrl: `http://upload.test/${id}`,
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
+            });
+          }),
+          http.put("http://upload.test/:id", () =>
+            new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/:id/confirm", ({ params }) => {
+            const id = Number(params.id);
+            const name = idToName.get(id) ?? "file.png";
+            if (name === "b.png" && failSecondConfirm) {
+              failSecondConfirm = false;
+              return HttpResponse.json(
+                { isSuccess: false, code: "ASSET4007", message: "임시 실패" },
+                { status: 400 },
+              );
+            }
+            return ok({
+              assetId: id,
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: idToUuid.get(id),
+              source: "upload",
+              fileName: name,
+              fileSize: 64,
+              mimeType: "image/png",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            });
+          }),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    const fileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    if (!fileInput) throw new Error("파일 input 없음");
+
+    await user.upload(fileInput, [
+      new File([new Uint8Array(64)], "a.png", { type: "image/png" }),
+      new File([new Uint8Array(64)], "b.png", { type: "image/png" }),
+    ]);
+    await typeQuestion(user, "부분 실패 재시도 질문");
+    await user.click(sendButton());
+
+    // 1차 시도: a.png 성공, b.png confirm 실패 → run 미전송, 입력·첨부 유지
+    await waitFor(() => expect(uploadedNames).toEqual(["a.png", "b.png"]));
+    expect(sentBodies).toHaveLength(0);
+    expect(screen.getByAltText("a.png")).toBeInTheDocument();
+    expect(screen.getByAltText("b.png")).toBeInTheDocument();
+
+    // 2차 시도: 이미 확정된 a.png는 재발급하지 않고 b.png만 업로드 → run 전송 후 429 RUN4291 거절
+    mock.rejectNextConversation({ code: "RUN4291", retryAfterSeconds: 0 });
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(uploadedNames).toEqual(["a.png", "b.png", "b.png"]);
+    expect(sentBodies[0].turnAttachmentIds).toEqual([uuidA, uuidB]);
+
+    // 429 비동기 거절 후 텍스트와 첨부가 모두 입력창에 복원됨
+    await waitFor(() =>
+      expect(getInput().textContent).toBe("부분 실패 재시도 질문"),
+    );
+    expect(await screen.findByAltText("a.png")).toBeInTheDocument();
+    expect(await screen.findByAltText("b.png")).toBeInTheDocument();
+
+    // 3차 시도: 복원된 첨부도 확정 참조를 재사용해 추가 upload-url 없이 재전송 성공
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(2));
+    expect(uploadedNames).toEqual(["a.png", "b.png", "b.png"]);
+    expect(sentBodies[1].turnAttachmentIds).toEqual([uuidA, uuidB]);
+  });
+
+  it("채팅창 다중 첨부(PDF·이미지)는 TURN_ATTACHMENT로 업로드되고 viewerFocus·보관함에 섞이지 않는다", async () => {
+    const sentBodies: ConversationRunRequest[] = [];
+    const uploadPurposes: Array<string | undefined> = [];
     const uploadSteps: string[] = [];
     const spyingApi: RunSessionOptions["api"] = {
       ...api,
@@ -1331,82 +1552,155 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
       },
     };
 
+    const attachmentUuid1 = "11111111-1111-4111-8111-111111111111";
+    const attachmentUuid2 = "22222222-2222-4222-8222-222222222222";
+    let nextId = 41;
+
     const { user, router } = renderApp(
-      "/app/chat/2",
+      "/app/chat/2?panel=storage",
       {},
       {
         sessionApi: spyingApi,
         extraHandlers: [
-          http.post("*/api/assets/upload-url", () => {
+          http.get("*/api/assets/upload-policy", () =>
+            ok({
+              allowedMimeTypes: [
+                "application/pdf",
+                "image/png",
+                "image/jpeg",
+                "image/webp",
+              ],
+              allowedPurposes: ["NOTE_ASSET", "TURN_ATTACHMENT"],
+              pdf: {
+                maxFileSizeBytes: 20 * 1024 * 1024,
+                maxFileSizeMb: 20,
+                maxPages: 100,
+              },
+              image: {
+                maxFileSizeBytes: 15 * 1024 * 1024,
+                maxFileSizeMb: 15,
+                maxDimensionPx: 16384,
+                maxPixels: 40000000,
+              },
+              turnAttachment: {
+                maxAttachmentsPerTurn: 3,
+                maxTotalSizeBytes: 31457280,
+                maxPdfPages: 50,
+              },
+              noteStorageLimitBytes: 536870912,
+            }),
+          ),
+          http.post("*/api/assets/upload-url", async ({ request }) => {
+            const body = (await request.json()) as { purpose?: string };
+            uploadPurposes.push(body.purpose);
             uploadSteps.push("upload-url");
+            const id = ++nextId;
             return ok({
-              assetId: 42,
-              uploadUrl: "http://upload.test/42",
+              assetId: id,
+              uploadUrl: `http://upload.test/${id}`,
               expiresAt: "2026-11-18T23:59:59Z",
+              purpose: body.purpose ?? "NOTE_ASSET",
             });
           }),
-          http.put("http://upload.test/42", () => {
+          http.put("http://upload.test/:id", () => {
             uploadSteps.push("put");
             return new HttpResponse(null, { status: 200 });
           }),
-          http.post("*/api/assets/42/confirm", () => {
+          http.post("*/api/assets/:id/confirm", ({ params }) => {
             uploadSteps.push("confirm");
+            const id = Number(params.id);
             return ok({
-              assetId: 42,
+              assetId: id,
               noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: id === 42 ? attachmentUuid1 : attachmentUuid2,
               source: "upload",
-              fileName: "photo.png",
+              fileName: id === 42 ? "photo.png" : "sheet.pdf",
               fileSize: 128,
-              mimeType: "image/png",
+              mimeType: id === 42 ? "image/png" : "application/pdf",
               ocrStatus: "completed",
               createdAt: "2026-11-18T14:00:00Z",
             });
           }),
           http.get("*/api/notes/2", () =>
-            ok({ noteId: 2, title: "노트 2", assets: [] }),
+            ok({
+              noteId: 2,
+              title: "노트 2",
+              assets: [
+                {
+                  assetId: 10,
+                  fileName: "existing-note-asset.pdf",
+                  fileType: "pdf",
+                  fileSize: 1024,
+                  ocrStatus: "completed",
+                  thumbnailUrl: null,
+                  createdAt: "2026-11-18T13:00:00Z",
+                },
+              ],
+            }),
           ),
           http.get("*/api/storage", () =>
-            ok({ totalUsed: 0, limit: 1000000, notes: [] }),
+            ok({ totalUsed: 1024, limit: 536870912, notes: [] }),
           ),
         ],
       },
     );
 
     expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    expect(
+      await screen.findByText("existing-note-asset.pdf"),
+    ).toBeInTheDocument();
 
-    const fileInput = document.querySelector<HTMLInputElement>(
+    const fileInputs = document.querySelectorAll<HTMLInputElement>(
       'input[type="file"]',
     );
-    if (!fileInput) throw new Error("파일 input 없음");
-    await user.upload(
-      fileInput,
+    const chatFileInput = fileInputs[fileInputs.length - 1];
+    if (!chatFileInput) throw new Error("채팅 파일 input 없음");
+    await user.upload(chatFileInput, [
       new File([new Uint8Array(128)], "photo.png", { type: "image/png" }),
-    );
+      new File([new Uint8Array(256)], "sheet.pdf", { type: "application/pdf" }),
+    ]);
     expect(await screen.findByAltText("photo.png")).toBeInTheDocument();
+    expect(await screen.findByText("sheet.pdf")).toBeInTheDocument();
 
-    await typeQuestion(user, "사진 문제 풀어줘");
+    await typeQuestion(user, "사진과 PDF 같이 풀어줘");
     await user.click(sendButton());
 
     await waitFor(() => expect(sentBodies).toHaveLength(1));
-    expect(uploadSteps).toEqual(["upload-url", "put", "confirm"]);
-    expect(sentBodies[0].viewerFocus).toEqual({
-      noteAssetId: "42",
-      page: 1,
-    });
+    expect(uploadPurposes).toEqual(["TURN_ATTACHMENT", "TURN_ATTACHMENT"]);
+    expect(uploadSteps).toEqual([
+      "upload-url",
+      "put",
+      "confirm",
+      "upload-url",
+      "put",
+      "confirm",
+    ]);
+    expect(sentBodies[0].turnAttachmentIds).toEqual([
+      attachmentUuid1,
+      attachmentUuid2,
+    ]);
+    expect(sentBodies[0].viewerFocus).toBeUndefined();
     expect(router.state.location.search).not.toContain("file=42");
+    expect(router.state.location.search).not.toContain("file=43");
     expect(
       await screen.findByText(COMPLETED_BODY, undefined, { timeout: 3000 }),
     ).toBeInTheDocument();
 
-    // 다음 일반 텍스트 질문에는 방금 첨부한 사진이 viewerFocus로 따라가지 않는다.
+    // 보관함 BOX에는 기존 Note Asset만 남고 TURN_ATTACHMENT는 노출되지 않는다.
+    expect(screen.getByText("existing-note-asset.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("photo.png")).not.toBeInTheDocument();
+    expect(screen.queryByText("sheet.pdf")).not.toBeInTheDocument();
+
+    // 다음 일반 텍스트 질문에는 방금 첨부한 파일이 따라가지 않는다.
     await typeQuestion(user, "후속 일반 질문");
     await user.click(sendButton());
     await waitFor(() => expect(sentBodies).toHaveLength(2));
+    expect(sentBodies[1].turnAttachmentIds).toBeUndefined();
     expect(sentBodies[1].viewerFocus).toBeUndefined();
   });
 
   it("confirm 단계에서 검증 거부되면 /api/conversations를 호출하지 않고 입력·첨부를 남기며 민감 헤더를 로깅하지 않는다", async () => {
-    vi.stubEnv("VITE_ENABLE_LOCAL_PHOTO_FALLBACK", "true");
     let confirmRejected = false;
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -1420,6 +1714,7 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
                 assetId: 42,
                 uploadUrl: "http://upload.test/42?X-Goog-Signature=secret-sig",
                 expiresAt: "2026-11-18T23:59:59Z",
+                purpose: "TURN_ATTACHMENT",
               }),
             ),
             http.put("http://upload.test/42", () =>
@@ -1465,7 +1760,6 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
   });
 
   it("업로드 완료 전 다른 노트로 이동하면 늦게 끝난 confirm이 run을 보내지 않고, 업로드 중 입력·수식 필드는 잠긴다", async () => {
-    vi.stubEnv("VITE_ENABLE_LOCAL_PHOTO_FALLBACK", "true");
     let releaseConfirm!: () => void;
     let resolveStarted!: () => void;
     const confirmStarted = new Promise<void>((resolve) => {
@@ -1493,6 +1787,7 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
                 assetId: 42,
                 uploadUrl: "http://upload.test/42",
                 expiresAt: "2026-11-18T23:59:59Z",
+                purpose: "TURN_ATTACHMENT",
               }),
             ),
             http.put("http://upload.test/42", () =>
@@ -1506,6 +1801,7 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
               return ok({
                 assetId: 42,
                 noteId: 2,
+                purpose: "TURN_ATTACHMENT",
                 source: "upload",
                 fileName: "photo.png",
                 fileSize: 128,
@@ -1557,13 +1853,11 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
 
       releaseConfirm();
       await confirmHttpDone;
-      await waitFor(() => {
-        expect(refetchSpy).toHaveBeenCalledTimes(2);
-      });
       await act(async () => {
-        await Promise.all(refetchSpy.mock.results.map((r) => r.value));
         await Promise.resolve();
       });
+      // TURN_ATTACHMENT 업로드는 보관함/노트 자산 목록 refetch를 유발하지 않는다.
+      expect(refetchSpy).not.toHaveBeenCalled();
       await waitFor(() => {
         const currentFileInput = document.querySelector<HTMLInputElement>(
           'input[type="file"]',
@@ -1578,24 +1872,1235 @@ describe("사진 첨부·뷰어 포커스 전송", () => {
     }
   });
 
-  it("파일을 2개 이상 첨부한 질문은 보내지 않고 안내한다", async () => {
-    const { user, posts } = renderApp("/app/chat/2");
+  it("좌측 보관함 업로드는 NOTE_ASSET으로 전송되고 BOX 목록에 표시된다", async () => {
+    const uploadPurposes: Array<string | undefined> = [];
+    const pendingById = new Map<
+      number,
+      { fileName: string; fileType: string; fileSize: number; purpose: string }
+    >();
+    const storedNoteAssets: Array<{
+      assetId: number;
+      fileName: string;
+      fileType: string;
+      fileSize: number;
+      ocrStatus: string;
+      thumbnailUrl: null;
+      createdAt: string;
+    }> = [];
+    let nextId = 54;
+
+    const { user } = renderApp(
+      "/app/chat/2?panel=storage",
+      {},
+      {
+        extraHandlers: [
+          http.post("*/api/assets/upload-url", async ({ request }) => {
+            const body = (await request.json()) as {
+              purpose?: string;
+              fileName: string;
+              mimeType: string;
+              fileSize: number;
+            };
+            const purpose = body.purpose ?? "NOTE_ASSET";
+            uploadPurposes.push(purpose);
+            const id = ++nextId;
+            pendingById.set(id, {
+              fileName: body.fileName,
+              fileType: body.mimeType === "application/pdf" ? "pdf" : "image",
+              fileSize: body.fileSize,
+              purpose,
+            });
+            return ok({
+              assetId: id,
+              uploadUrl: `http://upload.test/${id}`,
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose,
+            });
+          }),
+          http.put("http://upload.test/:id", () =>
+            new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/:id/confirm", ({ params }) => {
+            const id = Number(params.id);
+            const info = pendingById.get(id)!;
+            if (info.purpose === "NOTE_ASSET") {
+              storedNoteAssets.push({
+                assetId: id,
+                fileName: info.fileName,
+                fileType: info.fileType,
+                fileSize: info.fileSize,
+                ocrStatus: "completed",
+                thumbnailUrl: null,
+                createdAt: "2026-11-18T14:00:00Z",
+              });
+            }
+            return ok({
+              assetId: id,
+              noteId: 2,
+              purpose: info.purpose,
+              source: "upload",
+              fileName: info.fileName,
+              fileSize: info.fileSize,
+              mimeType:
+                info.fileType === "pdf" ? "application/pdf" : "image/png",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            });
+          }),
+          http.get("*/api/notes/2", () =>
+            ok({
+              noteId: 2,
+              title: "노트 2",
+              assets: [...storedNoteAssets],
+            }),
+          ),
+          http.get("*/api/storage", () =>
+            ok({
+              totalUsed: storedNoteAssets.reduce((s, a) => s + a.fileSize, 0),
+              limit: 536870912,
+              notes: [],
+            }),
+          ),
+        ],
+      },
+    );
+
+    await user.click(screen.getByRole("button", { name: "뷰어 열기" }));
+    expect(await screen.findByText("BOX")).toBeInTheDocument();
+    const storageFileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    if (!storageFileInput) throw new Error("보관함 파일 input 없음");
+
+    await user.upload(
+      storageFileInput,
+      new File([new Uint8Array(2048)], "lecture-note.pdf", {
+        type: "application/pdf",
+      }),
+    );
+
+    await waitFor(() => expect(uploadPurposes).toEqual(["NOTE_ASSET"]));
+    expect(await screen.findByText("lecture-note.pdf")).toBeInTheDocument();
+  });
+
+  it("일부 필드가 누락된 정책 응답(2.20 구형 형태)에서도 합산 30MiB·50쪽 기본값으로 안전하게 차단하고 안내 문구가 깨지지 않는다", async () => {
+    let policyFetched = false;
+    let uploadUrlCalled = false;
+    const partialPolicy = normalizeUploadPolicy({
+      turnAttachment: { maxAttachmentsPerTurn: 10 },
+    } as never);
+    expect(formatTurnAttachmentPolicyHint(partialPolicy)).not.toContain("NaN");
+    expect(formatTurnAttachmentPolicyHint(partialPolicy)).not.toContain(
+      "undefined",
+    );
+
+    const { user, posts } = renderApp(
+      "/app/chat/2",
+      {},
+      {
+        extraHandlers: [
+          http.get("*/api/assets/upload-policy", () => {
+            policyFetched = true;
+            return ok({
+              allowedMimeTypes: [
+                "application/pdf",
+                "image/png",
+                "image/jpeg",
+                "image/webp",
+              ],
+              allowedPurposes: ["NOTE_ASSET", "TURN_ATTACHMENT"],
+              pdf: {
+                maxFileSizeBytes: 20 * 1024 * 1024,
+                maxFileSizeMb: 20,
+                maxPages: 100,
+              },
+              image: {
+                maxFileSizeBytes: 15 * 1024 * 1024,
+                maxFileSizeMb: 15,
+                maxDimensionPx: 16384,
+                maxPixels: 40000000,
+              },
+              turnAttachment: { maxAttachmentsPerTurn: 10 },
+              noteStorageLimitBytes: 536870912,
+            });
+          }),
+          http.post("*/api/assets/upload-url", () => {
+            uploadUrlCalled = true;
+            return ok({
+              assetId: 42,
+              uploadUrl: "http://upload.test/42",
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
+            });
+          }),
+        ],
+      },
+    );
+
     expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    await waitFor(() => expect(policyFetched).toBe(true));
 
     const fileInput = document.querySelector<HTMLInputElement>(
       'input[type="file"]',
     );
     if (!fileInput) throw new Error("파일 input 없음");
-    await user.upload(fileInput, [
+
+    const pdf16a = new File([new Uint8Array(8)], "16a.pdf", {
+      type: "application/pdf",
+    });
+    Object.defineProperty(pdf16a, "size", { value: 16 * 1024 * 1024 });
+    const pdf16b = new File([new Uint8Array(8)], "16b.pdf", {
+      type: "application/pdf",
+    });
+    Object.defineProperty(pdf16b, "size", { value: 16 * 1024 * 1024 });
+
+    await user.upload(fileInput, [pdf16a, pdf16b]);
+    expect(screen.getByText("16a.pdf")).toBeInTheDocument();
+    expect(screen.queryByText("16b.pdf")).not.toBeInTheDocument();
+    expect(uploadUrlCalled).toBe(false);
+    expect(posts()).toHaveLength(0);
+  });
+
+  it("즉시 429 거절과 지연 429 대기 중 새 첨부 추가 모두 기존·신규 첨부를 보존하고, 실제 seedRun 409 후 재전송 시 확정 참조를 재사용한다", async () => {
+    const uploadedNames: string[] = [];
+    const sentBodies: ConversationRunRequest[] = [];
+    const uuidA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const uuidNew = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    let releaseDelayed429!: () => void;
+
+    const spyingApi: RunSessionOptions["api"] = {
+      ...api,
+      streamConversation: (request, options) => {
+        sentBodies.push(request);
+        return api.streamConversation(request, options);
+      },
+    };
+
+    let nextId = 200;
+    const idToInfo = new Map<number, { name: string; uuid: string }>();
+
+    const { user, mock } = renderApp(
+      "/app/chat/2",
+      {},
+      {
+        sessionApi: spyingApi,
+        extraHandlers: [
+          http.post("*/api/assets/upload-url", async ({ request }) => {
+            const body = (await request.json()) as { fileName: string };
+            uploadedNames.push(body.fileName);
+            const id = ++nextId;
+            idToInfo.set(id, {
+              name: body.fileName,
+              uuid: body.fileName === "a.png" ? uuidA : uuidNew,
+            });
+            return ok({
+              assetId: id,
+              uploadUrl: `http://upload.test/${id}`,
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
+            });
+          }),
+          http.put("http://upload.test/:id", () =>
+            new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/:id/confirm", ({ params }) => {
+            const info = idToInfo.get(Number(params.id))!;
+            return ok({
+              assetId: Number(params.id),
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: info.uuid,
+              source: "upload",
+              fileName: info.name,
+              fileSize: 64,
+              mimeType: "image/png",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            });
+          }),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    const fileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    if (!fileInput) throw new Error("파일 input 없음");
+
+    // 1. 즉시 429 거절: 구독 effect 갱신 전 빠른 거절에서도 첨부와 텍스트가 모두 복원된다.
+    mock.rejectNextConversation({ code: "RUN4291", retryAfterSeconds: 0 });
+    await user.upload(
+      fileInput,
       new File([new Uint8Array(64)], "a.png", { type: "image/png" }),
-      new File([new Uint8Array(64)], "b.png", { type: "image/png" }),
-    ]);
-    await typeQuestion(user, "둘 다 풀어줘");
+    );
+    await typeQuestion(user, "즉시 429 질문");
+    await user.click(sendButton());
+
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    await waitFor(() =>
+      expect(screen.getByAltText("a.png")).toBeInTheDocument(),
+    );
+    expect(getInput().textContent).toBe("즉시 429 질문");
+
+    // 2. 지연 429 대기 중 새 첨부(new.png)를 추가해도 복원 시 기존 draft 첨부를 덮어쓰지 않고 병합한다.
+    let gate429 = true;
+    server.use(
+      http.post("*/api/conversations", async () => {
+        if (gate429) {
+          gate429 = false;
+          await new Promise<void>((resolve) => {
+            releaseDelayed429 = resolve;
+          });
+          return HttpResponse.json(
+            { isSuccess: false, code: "RUN4291", message: "요청 한도 초과" },
+            { status: 429, headers: { "Retry-After": "0" } },
+          );
+        }
+        return undefined;
+      }),
+    );
+
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(2));
+
+    await user.upload(
+      fileInput,
+      new File([new Uint8Array(64)], "new.png", { type: "image/png" }),
+    );
+    expect(screen.getByAltText("new.png")).toBeInTheDocument();
+
+    releaseDelayed429();
+    await waitFor(() =>
+      expect(screen.getByAltText("a.png")).toBeInTheDocument(),
+    );
+    expect(screen.getByAltText("new.png")).toBeInTheDocument();
+
+    // 3. 실제 seedRun으로 진행 중 run이 있을 때 409 충돌: 타인 run의 terminal까지 수신해도 a.png 확정 참조를 보존한다.
+    const otherRunId = mock.seedRun({
+      noteId: "2",
+      committed: 4,
+      text: "다른 탭 질문",
+    });
+    await waitFor(() => expect(sendButton()).toBeEnabled());
     await user.click(sendButton());
 
     expect(
-      await screen.findByText(/#파일 멘션·@도구 선택은 아직 질문과 함께/),
+      await screen.findByText("이 노트에서 진행 중인 답변이 있어요"),
     ).toBeInTheDocument();
+    expect(await screen.findByText("다른 탭 질문")).toBeInTheDocument();
+
+    act(() => mock.commit(otherRunId));
+    expect(
+      await screen.findByText(COMPLETED_BODY, undefined, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getByAltText("a.png")).toBeInTheDocument(),
+    );
+    expect(screen.getByAltText("new.png")).toBeInTheDocument();
+
+    // 4. 재전송 시 이미 확정된 a.png·new.png 모두 재발급 없이 재사용된다.
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(4));
+    expect(uploadedNames).toEqual(["a.png", "new.png"]);
+    expect(sentBodies[3].turnAttachmentIds).toEqual([uuidA, uuidNew]);
+  });
+
+  it("PDF 파일당 maxPdfPages(50쪽 이하 2개 통과, 51쪽 차단·캐시 재사용, 정책 하향 시 캐시된 PDF도 차단)를 검사한다", async () => {
+    const uploadedNames: string[] = [];
+    const sentBodies: ConversationRunRequest[] = [];
+    let currentMaxPdfPages = 50;
+
+    const spyingApi: RunSessionOptions["api"] = {
+      ...api,
+      streamConversation: (request, options) => {
+        sentBodies.push(request);
+        return api.streamConversation(request, options);
+      },
+    };
+
+    const pageMap: Record<string, { pages: number; uuid: string }> = {
+      "p40a.pdf": {
+        pages: 40,
+        uuid: "11111111-1111-4111-8111-111111111111",
+      },
+      "p40b.pdf": {
+        pages: 40,
+        uuid: "22222222-2222-4222-8222-222222222222",
+      },
+      "p51.pdf": {
+        pages: 51,
+        uuid: "33333333-3333-4333-8333-333333333333",
+      },
+    };
+    let nextId = 300;
+    const idToName = new Map<number, string>();
+
+    const { user, queryClient } = renderApp(
+      "/app/chat/2",
+      {},
+      {
+        sessionApi: spyingApi,
+        extraHandlers: [
+          http.get("*/api/assets/upload-policy", () =>
+            ok({
+              ...DEFAULT_UPLOAD_POLICY,
+              turnAttachment: {
+                ...DEFAULT_UPLOAD_POLICY.turnAttachment,
+                maxPdfPages: currentMaxPdfPages,
+              },
+            }),
+          ),
+          http.post("*/api/assets/upload-url", async ({ request }) => {
+            const body = (await request.json()) as { fileName: string };
+            uploadedNames.push(body.fileName);
+            const id = ++nextId;
+            idToName.set(id, body.fileName);
+            return ok({
+              assetId: id,
+              uploadUrl: `http://upload.test/${id}`,
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
+            });
+          }),
+          http.put("http://upload.test/:id", () =>
+            new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/:id/confirm", ({ params }) => {
+            const name = idToName.get(Number(params.id))!;
+            const info = pageMap[name];
+            return ok({
+              assetId: Number(params.id),
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: info.uuid,
+              totalPages: info.pages,
+              source: "upload",
+              fileName: name,
+              fileSize: 128,
+              mimeType: "application/pdf",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            });
+          }),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    const fileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    if (!fileInput) throw new Error("파일 input 없음");
+
+    // 1. 각각 50쪽 이하(40쪽 + 40쪽 = 총 80쪽)인 두 PDF는 파일당 기준이므로 통과한다.
+    await user.upload(fileInput, [
+      new File([new Uint8Array(64)], "p40a.pdf", { type: "application/pdf" }),
+      new File([new Uint8Array(64)], "p40b.pdf", { type: "application/pdf" }),
+    ]);
+    await typeQuestion(user, "40쪽 두 개 질문");
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(sentBodies[0].turnAttachmentIds).toEqual([
+      pageMap["p40a.pdf"].uuid,
+      pageMap["p40b.pdf"].uuid,
+    ]);
+    await screen.findByText(COMPLETED_BODY, undefined, { timeout: 3000 });
+
+    // 2. [p40a.pdf, p51.pdf] 첨부 시 p40a는 캐시되고 p51은 51쪽 초과로 차단되며, 재시도해도 중복 업로드하지 않는다.
+    await user.upload(fileInput, [
+      new File([new Uint8Array(64)], "p40a.pdf", { type: "application/pdf" }),
+      new File([new Uint8Array(64)], "p51.pdf", { type: "application/pdf" }),
+    ]);
+    await typeQuestion(user, "51쪽 차단 질문");
+    await user.click(sendButton());
+    await waitFor(() => expect(uploadedNames).toContain("p51.pdf"));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(sentBodies).toHaveLength(1);
+    const uploadsBeforeRetry = uploadedNames.length;
+
+    await user.click(sendButton());
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(uploadedNames).toHaveLength(uploadsBeforeRetry);
+    expect(sentBodies).toHaveLength(1);
+
+    // 3. p51.pdf를 제거하고 정책을 30쪽으로 하향하면, 캐시된 p40a.pdf(40쪽)도 재업로드 없이 차단된다.
+    const removeButtons = screen.getAllByRole("button", { name: "첨부 삭제" });
+    await user.click(removeButtons[removeButtons.length - 1]);
+    expect(screen.queryByText("p51.pdf")).not.toBeInTheDocument();
+
+    currentMaxPdfPages = 30;
+    await queryClient.invalidateQueries({
+      queryKey: ["assets", "upload-policy"],
+    });
+    await waitFor(() =>
+      expect(
+        queryClient.getQueryData<{ turnAttachment: { maxPdfPages: number } }>([
+          "assets",
+          "upload-policy",
+        ])?.turnAttachment.maxPdfPages,
+      ).toBe(30),
+    );
+    await user.click(sendButton());
+    expect(uploadedNames).toHaveLength(uploadsBeforeRetry);
+    expect(sentBodies).toHaveLength(1);
+  });
+
+  it("confirm 응답 유실 후 재시도 시 S3 재업로드 없이 ASSET4091 상세 조회로 attachmentId를 복구해 전송한다", async () => {
+    let uploadUrlCount = 0;
+    let putCount = 0;
+    let confirmCount = 0;
+    let detailCount = 0;
+    const sentBodies: ConversationRunRequest[] = [];
+    const recoveredUuid = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+
+    const spyingApi: RunSessionOptions["api"] = {
+      ...api,
+      streamConversation: (request, options) => {
+        sentBodies.push(request);
+        return api.streamConversation(request, options);
+      },
+    };
+
+    const { user } = renderApp(
+      "/app/chat/2",
+      {},
+      {
+        sessionApi: spyingApi,
+        extraHandlers: [
+          http.post("*/api/assets/upload-url", () => {
+            uploadUrlCount++;
+            return ok({
+              assetId: 77,
+              uploadUrl: "http://upload.test/77",
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
+            });
+          }),
+          http.put("http://upload.test/77", () => {
+            putCount++;
+            return new HttpResponse(null, { status: 200 });
+          }),
+          http.post("*/api/assets/77/confirm", () => {
+            confirmCount++;
+            if (confirmCount === 1) {
+              // 서버는 확정 커밋했지만 응답이 유실(502)된 상황 시뮬레이션
+              return new HttpResponse(null, { status: 502 });
+            }
+            return HttpResponse.json(
+              {
+                isSuccess: false,
+                code: "ASSET4091",
+                message: "이미 확인된 자산입니다.",
+              },
+              { status: 409 },
+            );
+          }),
+          http.get("*/api/assets/77", () => {
+            detailCount++;
+            return ok({
+              assetId: 77,
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: recoveredUuid,
+              source: "upload",
+              fileName: "lost-confirm.png",
+              fileSize: 64,
+              mimeType: "image/png",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            });
+          }),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    const fileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    if (!fileInput) throw new Error("파일 input 없음");
+
+    await user.upload(
+      fileInput,
+      new File([new Uint8Array(64)], "lost-confirm.png", { type: "image/png" }),
+    );
+    await typeQuestion(user, "confirm 응답 유실 복구");
+    await user.click(sendButton());
+
+    await waitFor(() => expect(confirmCount).toBe(1));
+    expect(sentBodies).toHaveLength(0);
+
+    // 재시도 시 upload-url·PUT 재호출 없이 confirm(77) → ASSET4091 → GET /api/assets/77로 UUID 복구
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(uploadUrlCount).toBe(1);
+    expect(putCount).toBe(1);
+    expect(confirmCount).toBe(2);
+    expect(detailCount).toBe(1);
+    expect(sentBodies[0].turnAttachmentIds).toEqual([recoveredUuid]);
+  });
+
+  it("ASSET4091 상세 조회에서 UUID가 없거나(만료·이미 귀속) TTL 만료 시 죽은 숫자 assetId를 버리고 새 업로드를 발급한다", async () => {
+    const issuedAssetIds: number[] = [];
+    const sentBodies: ConversationRunRequest[] = [];
+    const freshUuid = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+    let nextId = 80;
+
+    const spyingApi: RunSessionOptions["api"] = {
+      ...api,
+      streamConversation: (request, options) => {
+        sentBodies.push(request);
+        return api.streamConversation(request, options);
+      },
+    };
+
+    const { user } = renderApp(
+      "/app/chat/2",
+      {},
+      {
+        sessionApi: spyingApi,
+        extraHandlers: [
+          http.post("*/api/assets/upload-url", () => {
+            const id = ++nextId;
+            issuedAssetIds.push(id);
+            return ok({
+              assetId: id,
+              uploadUrl: `http://upload.test/${id}`,
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: "TURN_ATTACHMENT",
+            });
+          }),
+          http.put("http://upload.test/:id", () =>
+            new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/:id/confirm", ({ params }) => {
+            const id = Number(params.id);
+            if (id === 81) {
+              return HttpResponse.json(
+                {
+                  isSuccess: false,
+                  code: "ASSET4091",
+                  message: "이미 확인된 자산입니다.",
+                },
+                { status: 409 },
+              );
+            }
+            return ok({
+              assetId: id,
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: freshUuid,
+              source: "upload",
+              fileName: "retry.png",
+              fileSize: 64,
+              mimeType: "image/png",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            });
+          }),
+          http.get("*/api/assets/81", () =>
+            ok({
+              assetId: 81,
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: null,
+              source: "upload",
+              fileName: "retry.png",
+              fileSize: 64,
+              mimeType: "image/png",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            }),
+          ),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+    const fileInput = document.querySelector<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    if (!fileInput) throw new Error("파일 input 없음");
+
+    await user.upload(
+      fileInput,
+      new File([new Uint8Array(64)], "retry.png", { type: "image/png" }),
+    );
+    await typeQuestion(user, "만료 자산 재발급 테스트");
+
+    // 1차 시도: 81번 발급 → confirm 409 → 상세 조회에 UUID 없음(만료/기귀속) → 81번 캐시 폐기
+    await user.click(sendButton());
+    await waitFor(() => expect(issuedAssetIds).toEqual([81]));
+    await waitFor(() => expect(sendButton()).toBeEnabled());
+    expect(sentBodies).toHaveLength(0);
+
+    // 2차 시도: 81번을 반복하지 않고 새 자산 82번을 발급받아 정상 전송
+    await user.click(sendButton());
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    expect(issuedAssetIds).toEqual([81, 82]);
+    expect(sentBodies[0].turnAttachmentIds).toEqual([freshUuid]);
+  });
+
+  it("채팅 전용 turnAttachment 크기 상한이 보관함 일반 상한보다 낮을 때 채팅은 차단하고 보관함은 허용한다", async () => {
+    let chatUploadUrlCalled = false;
+    const storagePurposes: Array<string | undefined> = [];
+
+    const { user, posts } = renderApp(
+      "/app/chat/2?panel=storage",
+      {},
+      {
+        extraHandlers: [
+          http.get("*/api/assets/upload-policy", () =>
+            ok({
+              ...DEFAULT_UPLOAD_POLICY,
+              pdf: {
+                maxFileSizeBytes: 20 * 1024 * 1024,
+                maxFileSizeMb: 20,
+                maxPages: 100,
+              },
+              image: {
+                maxFileSizeBytes: 15 * 1024 * 1024,
+                maxFileSizeMb: 15,
+                maxDimensionPx: 16384,
+                maxPixels: 40_000_000,
+              },
+              turnAttachment: {
+                maxAttachmentsPerTurn: 3,
+                maxTotalSizeBytes: 30 * 1024 * 1024,
+                maxPdfPages: 50,
+                maxPdfSizeBytes: 8 * 1024 * 1024,
+                maxImageSizeBytes: 5 * 1024 * 1024,
+                maxImagePixels: 40_000_000,
+              },
+            }),
+          ),
+          http.post("*/api/assets/upload-url", async ({ request }) => {
+            const body = (await request.json()) as { purpose?: string };
+            if (body.purpose === "TURN_ATTACHMENT") {
+              chatUploadUrlCalled = true;
+            }
+            storagePurposes.push(body.purpose);
+            return ok({
+              assetId: 91,
+              uploadUrl: "http://upload.test/91",
+              expiresAt: "2026-11-18T23:59:59Z",
+              purpose: body.purpose ?? "NOTE_ASSET",
+            });
+          }),
+          http.put("http://upload.test/91", () =>
+            new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/91/confirm", () =>
+            ok({
+              assetId: 91,
+              noteId: 2,
+              purpose: "NOTE_ASSET",
+              source: "upload",
+              fileName: "large-note.pdf",
+              fileSize: 9 * 1024 * 1024,
+              mimeType: "application/pdf",
+              ocrStatus: "completed",
+              createdAt: "2026-11-18T14:00:00Z",
+            }),
+          ),
+          http.get("*/api/notes/2", () =>
+            ok({ noteId: 2, title: "노트 2", assets: [] }),
+          ),
+          http.get("*/api/storage", () =>
+            ok({ totalUsed: 0, limit: 536870912, notes: [] }),
+          ),
+        ],
+      },
+    );
+
+    await user.click(screen.getByRole("button", { name: "뷰어 열기" }));
+    expect(await screen.findByText("BOX")).toBeInTheDocument();
+
+    const fileInputs = document.querySelectorAll<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    const storageInput = fileInputs[0];
+    const chatInput = fileInputs[fileInputs.length - 1];
+
+    const pdf9M = new File([new Uint8Array(8)], "large-note.pdf", {
+      type: "application/pdf",
+    });
+    Object.defineProperty(pdf9M, "size", { value: 9 * 1024 * 1024 });
+
+    // 채팅창(TURN_ATTACHMENT): 8MiB 상한 초과로 차단
+    await user.upload(chatInput, pdf9M);
+    expect(screen.queryByText("large-note.pdf")).not.toBeInTheDocument();
+    expect(chatUploadUrlCalled).toBe(false);
     expect(posts()).toHaveLength(0);
+
+    // 좌측 보관함(NOTE_ASSET): 일반 20MiB 상한이므로 업로드 허용
+    await user.upload(storageInput, pdf9M);
+    await waitFor(() => expect(storagePurposes).toEqual(["NOTE_ASSET"]));
+  });
+
+  it.each([
+    { label: "빈 MIME", mimeType: "", fileName: "blank-mime.png" },
+    {
+      label: "application/octet-stream",
+      mimeType: "application/octet-stream",
+      fileName: "octet-mime.png",
+    },
+  ])(
+    "$label PNG도 확장자 보정 후 maxImagePixels 초과 시 디코더를 거쳐 upload-url·run 요청 전에 차단한다",
+    async ({ mimeType, fileName }) => {
+      const bitmapSpy = vi.fn(async () => ({
+        width: 8000,
+        height: 6000,
+        close: vi.fn(),
+      }));
+      vi.stubGlobal("createImageBitmap", bitmapSpy);
+      let uploadUrlCalled = false;
+
+      const { user, posts } = renderApp(
+        "/app/chat/2",
+        {},
+        {
+          extraHandlers: [
+            http.post("*/api/assets/upload-url", () => {
+              uploadUrlCalled = true;
+              return ok({
+                assetId: 92,
+                uploadUrl: "http://upload.test/92",
+                expiresAt: "2026-11-18T23:59:59Z",
+                purpose: "TURN_ATTACHMENT",
+              });
+            }),
+          ],
+        },
+      );
+
+      expect(await screen.findByText("대화를 시작해보세요")).toBeInTheDocument();
+      const fileInput = document.querySelector<HTMLInputElement>(
+        'input[type="file"]',
+      );
+      if (!fileInput) throw new Error("파일 input 없음");
+
+      const badPng = new File([new Uint8Array(64)], fileName, {
+        type: mimeType,
+      });
+      await user.upload(fileInput, badPng);
+      await typeQuestion(user, `${fileName} 고해상도 이미지`);
+      await user.click(sendButton());
+
+      await waitFor(() => expect(bitmapSpy).toHaveBeenCalledTimes(1));
+      expect((bitmapSpy.mock.calls[0] as unknown[] as [File])[0].name).toBe(
+        fileName,
+      );
+      await waitFor(() => expect(sendButton()).toBeEnabled());
+      expect(uploadUrlCalled).toBe(false);
+      expect(posts()).toHaveLength(0);
+      expect(screen.getByAltText(fileName)).toBeInTheDocument();
+    },
+  );
+
+  it("되묻기 후보 클릭 시 좌측 뷰어를 해당 파일·쪽으로 열고 viewerFocus를 고정해 새 run을 보낸다", async () => {
+    const clarificationHistoryPage = {
+      noteId: "2",
+      activeRun: null,
+      nextBefore: null,
+      messages: [
+        {
+          messageId: "11111111-1111-4111-8111-111111111111",
+          role: "user" as const,
+          status: "COMPLETED" as const,
+          runId: "22222222-2222-4222-8222-222222222222",
+          createdAt: "2026-12-06T00:00:00Z",
+          user: {
+            text: "34번 풀어줘",
+            latex: null,
+            requestedTasks: ["solve" as const],
+            requestedOutputs: ["text" as const],
+            turnAttachments: [],
+            viewerFocus: null,
+          },
+        },
+        {
+          messageId: "33333333-3333-4333-8333-333333333333",
+          role: "assistant" as const,
+          status: "COMPLETED" as const,
+          runId: "22222222-2222-4222-8222-222222222222",
+          createdAt: "2026-12-06T00:00:01Z",
+          assistant: {
+            responseDisposition: "clarification_only" as const,
+            clarificationReason: "ambiguous_target" as const,
+            clarificationCandidates: [
+              {
+                assetId: "6",
+                fileName: "52쪽_워크북.pdf",
+                pageNumber: 2,
+                unitTitle: "2단원 급수",
+                problemNumber: "34",
+              },
+              {
+                assetId: "999",
+                fileName: "deleted.pdf",
+                pageNumber: 5,
+                unitTitle: "삭제된 단원",
+                problemNumber: "34",
+              },
+            ],
+            assistantResponse: {
+              plainText: "",
+              responsePages: [
+                {
+                  responsePageId: "p-clarify-1",
+                  presentation: "main" as const,
+                  resultBlocks: [
+                    {
+                      blockId: "b-clarify-1",
+                      kind: "notice" as const,
+                      body: "어느 34번 문제를 풀까요?",
+                    },
+                  ],
+                },
+              ],
+            },
+            verificationSummary: [],
+            failure: null,
+            cancel: null,
+          },
+        },
+      ],
+    };
+
+    const capturedPostBodies: ConversationRunRequest[] = [];
+    const onRequestStart = async ({ request }: { request: Request }) => {
+      if (
+        request.method === "POST" &&
+        new URL(request.url).pathname === "/api/conversations"
+      ) {
+        const parsed = (await request.clone().json()) as ConversationRunRequest;
+        capturedPostBodies.push(parsed);
+      }
+    };
+    server.events.on("request:start", onRequestStart);
+
+    try {
+      const { user, posts } = renderApp(
+        "/app/chat/2?panel=storage",
+        {},
+        {
+          extraHandlers: [
+            http.get("*/api/conversations/2/messages", () =>
+              ok(clarificationHistoryPage),
+            ),
+            http.get("*/api/notes/2", () =>
+              ok({
+                noteId: 2,
+                title: "노트 2",
+                assets: [
+                  {
+                    assetId: 6,
+                    fileName: "52쪽_워크북.pdf",
+                    fileType: "pdf",
+                    fileSize: 1024,
+                    indexStatus: "READY",
+                    indexedPages: 2,
+                    totalPages: 2,
+                    thumbnailUrl: null,
+                    createdAt: "2026-12-06T00:00:00Z",
+                  },
+                ],
+              }),
+            ),
+            http.get("*/api/assets/6/download", () =>
+              ok({
+                assetId: 6,
+                downloadUrl: "http://mock.test/assets/6.pdf",
+                fileName: "52쪽_워크북.pdf",
+                expiresAt: "2026-12-06T01:00:00Z",
+              }),
+            ),
+          ],
+        },
+      );
+
+      const candidateButton = await screen.findByRole(
+        "button",
+        { name: "52쪽_워크북.pdf, 2단원 급수, 2쪽, 34번 선택" },
+        { timeout: 5000 },
+      );
+      const deletedCandidateButton = screen.getByRole("button", {
+        name: "deleted.pdf, 삭제된 단원, 5쪽, 34번 (삭제된 파일, 선택할 수 없음)",
+      });
+      expect(deletedCandidateButton.querySelector("canvas")).toBeNull();
+      expect(deletedCandidateButton).toBeDisabled();
+
+      // 삭제된 파일 후보는 클릭해도 뷰어 이동이나 POST /api/conversations를 발생시키지 않는다.
+      await user.click(deletedCandidateButton);
+      expect(posts()).toHaveLength(0);
+      expect(capturedPostBodies).toHaveLength(0);
+      expect(useStorageStore.getState().viewerFileId).toBeNull();
+
+      await user.click(candidateButton);
+
+      // 실제 POST /api/conversations 직렬화 JSON 본문을 검증한다: 파일명·단원명 없이 쪽·번호와 viewerFocus만 전송된다.
+      await waitFor(() => expect(posts()).toHaveLength(1));
+      await waitFor(() => expect(capturedPostBodies).toHaveLength(1));
+      const postedBody = capturedPostBodies[0];
+      expect(postedBody.viewerFocus).toEqual({
+        noteAssetId: "6",
+        page: 2,
+      });
+      expect(postedBody.text).toBe("2쪽 34번 풀어주세요");
+      expect(postedBody.text).not.toContain("52쪽_워크북.pdf");
+      expect(postedBody.text).not.toContain("2단원 급수");
+
+      // 좌측 뷰어가 52쪽_워크북.pdf의 2페이지로 이동한다.
+      expect(await screen.findByText("2 / 2")).toBeInTheDocument();
+      expect(useStorageStore.getState().viewerFileId).toBe(6);
+      expect(useStorageStore.getState().viewerPage).toBe(2);
+    } finally {
+      server.events.removeListener("request:start", onRequestStart);
+    }
+  });
+
+  it("되묻기 후보의 다운로드 확인이 지연된 404로 실패할 때 확인 중·실패 후 모두 뷰어 이동과 POST를 차단한다", async () => {
+    const delayed404HistoryPage = {
+      noteId: "2",
+      activeRun: null,
+      nextBefore: null,
+      messages: [
+        {
+          messageId: "11111111-1111-4111-8111-111111111112",
+          role: "user" as const,
+          status: "COMPLETED" as const,
+          runId: "22222222-2222-4222-8222-222222222223",
+          createdAt: "2026-12-06T00:00:00Z",
+          user: {
+            text: "34번 풀어줘",
+            latex: null,
+            requestedTasks: ["solve" as const],
+            requestedOutputs: ["text" as const],
+            turnAttachments: [],
+            viewerFocus: null,
+          },
+        },
+        {
+          messageId: "33333333-3333-4333-8333-333333333334",
+          role: "assistant" as const,
+          status: "COMPLETED" as const,
+          runId: "22222222-2222-4222-8222-222222222223",
+          createdAt: "2026-12-06T00:00:01Z",
+          assistant: {
+            responseDisposition: "clarification_only" as const,
+            clarificationReason: "ambiguous_target" as const,
+            clarificationCandidates: [
+              {
+                assetId: "7",
+                fileName: "stale_deleted.pdf",
+                pageNumber: 3,
+                unitTitle: "1단원",
+                problemNumber: "34",
+              },
+            ],
+            assistantResponse: {
+              plainText: "",
+              responsePages: [
+                {
+                  responsePageId: "p-clarify-2",
+                  presentation: "main" as const,
+                  resultBlocks: [
+                    {
+                      blockId: "b-clarify-2",
+                      kind: "notice" as const,
+                      body: "후보를 선택해 주세요.",
+                    },
+                  ],
+                },
+              ],
+            },
+            verificationSummary: [],
+            failure: null,
+            cancel: null,
+          },
+        },
+      ],
+    };
+
+    let releaseDownload404!: () => void;
+    const download404Gate = new Promise<void>((resolve) => {
+      releaseDownload404 = resolve;
+    });
+
+    const { user, posts, view } = renderApp(
+      "/app/chat/2?panel=storage",
+      {},
+      {
+        extraHandlers: [
+          http.get("*/api/conversations/2/messages", () =>
+            ok(delayed404HistoryPage),
+          ),
+          // stale noteDetail에는 assetId 7이 아직 남아 있는 상황
+          http.get("*/api/notes/2", () =>
+            ok({
+              noteId: 2,
+              title: "노트 2",
+              assets: [
+                {
+                  assetId: 7,
+                  fileName: "stale_deleted.pdf",
+                  fileType: "pdf",
+                  fileSize: 1024,
+                  indexStatus: "READY",
+                  indexedPages: 3,
+                  totalPages: 3,
+                  thumbnailUrl: null,
+                  createdAt: "2026-12-06T00:00:00Z",
+                },
+              ],
+            }),
+          ),
+          http.get("*/api/assets/7/download", async () => {
+            await download404Gate;
+            return HttpResponse.json(
+              { isSuccess: false, code: "ASSET4041", message: "not found" },
+              { status: 404 },
+            );
+          }),
+        ],
+      },
+    );
+
+    // 다운로드 응답이 오기 전(pending)에는 비활성화되어 뷰어 이동·POST가 발생하지 않는다.
+    const pendingButton = await screen.findByRole("button", {
+      name: "stale_deleted.pdf, 1단원, 3쪽, 34번 (파일 확인 중)",
+    });
+    expect(pendingButton).toBeDisabled();
+    expect(pendingButton).toHaveAttribute(
+      "data-candidate-eligibility",
+      "pending",
+    );
+    await user.click(pendingButton);
+    expect(posts()).toHaveLength(0);
+    expect(useStorageStore.getState().viewerFileId).toBeNull();
+
+    // 지연된 404 확정 후에도 비활성화 상태를 유지하며 뷰어 이동·POST가 발생하지 않는다.
+    releaseDownload404();
+    const unavailableButton = await screen.findByRole(
+      "button",
+      {
+        name: "stale_deleted.pdf, 1단원, 3쪽, 34번 (사용할 수 없는 파일, 선택할 수 없음)",
+      },
+      { timeout: 5000 },
+    );
+    expect(unavailableButton).toBeDisabled();
+    expect(unavailableButton).toHaveAttribute(
+      "data-candidate-eligibility",
+      "unavailable",
+    );
+    await user.click(unavailableButton);
+    expect(posts()).toHaveLength(0);
+    expect(useStorageStore.getState().viewerFileId).toBeNull();
+    view.unmount();
+  });
+
+  it("전송 시점 Viewer Focus 고정: 첨부 업로드 중 뷰어 페이지를 바꿔도 전송 시점의 파일·쪽을 유지한다", async () => {
+    const sentBodies: ConversationRunRequest[] = [];
+    const spyingApi: RunSessionOptions["api"] = {
+      ...api,
+      streamConversation: (request, options) => {
+        sentBodies.push(request);
+        return api.streamConversation(request, options);
+      },
+    };
+
+    let releaseConfirm!: () => void;
+    const confirmGate = new Promise<void>((resolve) => {
+      releaseConfirm = resolve;
+    });
+    let confirmEntered!: () => void;
+    const confirmStarted = new Promise<void>((resolve) => {
+      confirmEntered = resolve;
+    });
+
+    const { user } = renderApp(
+      "/app/chat/2?panel=viewer&file=6",
+      {},
+      {
+        sessionApi: spyingApi,
+        extraHandlers: [
+          http.get("*/api/assets/6/download", () =>
+            ok({
+              assetId: 6,
+              downloadUrl: "http://mock.test/assets/6.pdf",
+              fileName: "workbook.pdf",
+              expiresAt: "2026-12-06T01:00:00Z",
+            }),
+          ),
+          http.post("*/api/assets/upload-url", () =>
+            ok({
+              assetId: 88,
+              uploadUrl: "http://upload.test/88",
+              expiresAt: "2026-12-06T01:00:00Z",
+              purpose: "TURN_ATTACHMENT",
+            }),
+          ),
+          http.put(
+            "http://upload.test/88",
+            () => new HttpResponse(null, { status: 200 }),
+          ),
+          http.post("*/api/assets/88/confirm", async () => {
+            confirmEntered();
+            await confirmGate;
+            return ok({
+              assetId: 88,
+              noteId: 2,
+              purpose: "TURN_ATTACHMENT",
+              attachmentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              source: "upload",
+              fileName: "memo.png",
+              fileSize: 128,
+              mimeType: "image/png",
+              createdAt: "2026-12-06T00:00:00Z",
+            });
+          }),
+        ],
+      },
+    );
+
+    expect(await screen.findByText("workbook.pdf")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(useStorageStore.getState().viewerReady).toBe(true),
+    );
+
+    // 2페이지로 이동 후 전송 시점 Viewer Focus를 2페이지로 맞춘다.
+    await user.click(screen.getByRole("button", { name: "다음 페이지" }));
+    await waitFor(() => expect(useStorageStore.getState().viewerPage).toBe(2));
+    await waitFor(() =>
+      expect(useStorageStore.getState().viewerReady).toBe(true),
+    );
+
+    const fileInputs = document.querySelectorAll<HTMLInputElement>(
+      'input[type="file"]',
+    );
+    const chatInput = fileInputs[fileInputs.length - 1];
+    const memoPng = new File([new Uint8Array(32)], "memo.png", {
+      type: "image/png",
+    });
+    await user.upload(chatInput, memoPng);
+    await typeQuestion(user, "2페이지 문제랑 내 풀이 비교해줘");
+    await user.click(sendButton());
+
+    // 업로드 confirm 대기 중 사용자가 뷰어를 1페이지로 이동한다.
+    await confirmStarted;
+    await user.click(screen.getByRole("button", { name: "이전 페이지" }));
+    await waitFor(() => expect(useStorageStore.getState().viewerPage).toBe(1));
+
+    releaseConfirm();
+    await waitFor(() => expect(sentBodies).toHaveLength(1));
+    // 전송 시점에 고정된 2페이지가 그대로 전송되어야 한다.
+    expect(sentBodies[0].viewerFocus).toEqual({
+      noteAssetId: "6",
+      page: 2,
+    });
   });
 });

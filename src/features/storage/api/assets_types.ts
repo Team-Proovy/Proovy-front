@@ -1,3 +1,8 @@
+import type {
+  AssetIndexStatus,
+  AssetPurpose,
+} from "@/features/assets/types/asset";
+
 // ============================================================
 // 요청 (Request) 타입
 // ============================================================
@@ -7,8 +12,10 @@ export interface UploadUrlRequest {
   noteId: number;
   fileName: string;
   mimeType: string;
-  /** 파일 크기 (bytes), 최대 31,457,280 (30MB) */
+  /** 파일 크기 (bytes) */
   fileSize: number;
+  /** 업로드 용도 (미지정 시 Server 기본 NOTE_ASSET) */
+  purpose?: AssetPurpose;
 }
 
 /** 자산 일괄 삭제 요청 */
@@ -26,16 +33,23 @@ export interface UploadUrlResponse {
   assetId: number;
   uploadUrl: string;
   expiresAt: string;
+  purpose?: AssetPurpose;
 }
 
 /** 업로드 확인 응답 */
 export interface UploadConfirmResponse {
   assetId: number;
+  purpose?: AssetPurpose;
+  attachmentId?: string | null;
   fileName: string;
   fileSize: number;
   mimeType: string;
   source: string;
-  ocrStatus: "pending" | "processing" | "completed" | "failed";
+  indexStatus?: AssetIndexStatus | null;
+  indexedPages?: number | null;
+  totalPages?: number | null;
+  /** @deprecated indexStatus로 대체됨 */
+  ocrStatus?: "pending" | "processing" | "completed" | "failed";
   createdAt: string;
 }
 
@@ -61,7 +75,10 @@ export interface AssetDetailResponse {
   fileSize: number;
   mimeType: string;
   totalPages: number | null;
-  ocrStatus: "pending" | "processing" | "completed" | "failed";
+  indexStatus?: AssetIndexStatus | null;
+  indexedPages?: number | null;
+  /** @deprecated indexStatus로 대체됨 */
+  ocrStatus?: "pending" | "processing" | "completed" | "failed";
   ocrText: OcrTextDto | null;
   ocrProcessedAt: string | null;
   createdAt: string;
@@ -119,7 +136,11 @@ export interface AssetSummaryDto {
   mimeType: string;
   fileCategory: "document" | "image";
   source: "upload" | "ai_generated";
-  ocrStatus: "pending" | "processing" | "completed" | "failed";
+  indexStatus?: AssetIndexStatus | null;
+  indexedPages?: number | null;
+  totalPages?: number | null;
+  /** @deprecated indexStatus로 대체됨 */
+  ocrStatus?: "pending" | "processing" | "completed" | "failed";
   thumbnailUrl: string | null;
   createdAt: string;
 }

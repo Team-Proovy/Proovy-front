@@ -7,6 +7,8 @@ import type {
   UploadUrlRequest,
   BulkDeleteRequest,
 } from "../../features/storage/api/assets_types";
+import type { AssetPurpose } from "../../features/assets/types/asset";
+import { DEFAULT_UPLOAD_POLICY } from "../../features/assets/utils/fileValidation";
 import { mockNoteAssets } from "./editor";
 
 // 빈 값이거나 정의되지 않으면 API client(client.ts)와 같이 같은 origin의 /api를 받는다.
@@ -16,10 +18,16 @@ const BASE_URL = import.meta.env.VITE_API_BASE_URL || "";
 // 목 데이터
 // ============================================================
 
-/** presigned URL 발급 시 정보를 임시 저장 → confirm 시 mockNoteAssets에 반영 */
+/** presigned URL 발급 시 정보를 임시 저장 → confirm 시 NOTE_ASSET만 mockNoteAssets에 반영 */
 const pendingUploads = new Map<
   number,
-  { noteId: number; fileName: string; mimeType: string; fileSize: number }
+  {
+    noteId: number;
+    fileName: string;
+    mimeType: string;
+    fileSize: number;
+    purpose: AssetPurpose;
+  }
 >();
 
 /** 업로드된 파일 바이너리를 저장 (assetId → ArrayBuffer + mimeType) */
@@ -62,6 +70,16 @@ const mockAssetDetail: AssetDetailResponse = {
 // ============================================================
 
 export const assetsHandlers = [
+  // 업로드 정책 조회 (인증 불필요)
+  http.get(`${BASE_URL}/api/assets/upload-policy`, () => {
+    return HttpResponse.json({
+      isSuccess: true,
+      code: "COMMON200",
+      message: "업로드 정책이 조회되었습니다.",
+      result: DEFAULT_UPLOAD_POLICY,
+    });
+  }),
+
   // 전체 저장소 사용량 및 현황 조회
   http.get(`${BASE_URL}/api/storage`, async ({ request }) => {
     await delay(400);
@@ -251,27 +269,10 @@ export const assetsHandlers = [
       const body = await request.json();
       console.log("[MSW] 업로드 URL 발급 요청:", body);
 
-      // 파일 크기 검증
-      if (body.fileSize > 31457280) {
-        return HttpResponse.json(
-          {
-            isSuccess: false,
-            code: "ASSET4002",
-            message: "파일 크기가 30MB를 초과합니다.",
-            result: null,
-          },
-          { status: 400 },
-        );
-      }
+      const purpose: AssetPurpose = body.purpose ?? "NOTE_ASSET";
 
       // 지원 형식 검증
-      const allowedMimeTypes = [
-        "application/pdf",
-        "image/png",
-        "image/jpeg",
-        "image/webp",
-      ];
-      if (!allowedMimeTypes.includes(body.mimeType)) {
+      if (!DEFAULT_UPLOAD_POLICY.allowedMimeTypes.includes(body.mimeType)) {
         return HttpResponse.json(
           {
             isSuccess: false,
@@ -283,21 +284,40 @@ export const assetsHandlers = [
         );
       }
 
+      // 형식별 단일 파일 크기 검증 (PDF 20MB, 이미지 15MB)
+      const maxBytes =
+        body.mimeType === "application/pdf"
+          ? DEFAULT_UPLOAD_POLICY.pdf.maxFileSizeBytes
+          : DEFAULT_UPLOAD_POLICY.image.maxFileSizeBytes;
+      if (body.fileSize > maxBytes) {
+        return HttpResponse.json(
+          {
+            isSuccess: false,
+            code: "ASSET4002",
+            message: "파일 크기가 허용 한도를 초과했습니다.",
+            result: null,
+          },
+          { status: 400 },
+        );
+      }
+
       const newAssetId = Math.floor(Math.random() * 1000) + 100;
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
-      // confirm 시 mockNoteAssets에 반영하기 위해 정보 저장
+      // confirm 시 NOTE_ASSET만 mockNoteAssets에 반영하기 위해 정보 저장
       pendingUploads.set(newAssetId, {
         noteId: body.noteId,
         fileName: body.fileName,
         mimeType: body.mimeType,
         fileSize: body.fileSize,
+        purpose,
       });
 
       const response: UploadUrlResponse = {
         assetId: newAssetId,
         uploadUrl: `https://proovy-bucket.s3.ap-northeast-2.amazonaws.com/uploads/${newAssetId}/${body.fileName}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=MOCK`,
         expiresAt,
+        purpose,
       };
 
       return HttpResponse.json({
@@ -317,62 +337,69 @@ export const assetsHandlers = [
     const assetIdNum = Number(assetId);
     console.log("[MSW] 업로드 완료 확인:", assetId);
 
-    // pendingUploads에서 업로드 정보 조회 → mockNoteAssets에 추가
+    // pendingUploads에서 업로드 정보 조회 → NOTE_ASSET만 mockNoteAssets에 추가
     const uploadInfo = pendingUploads.get(assetIdNum);
     const fileName = uploadInfo?.fileName ?? "uploaded_file.pdf";
     const fileSize = uploadInfo?.fileSize ?? 1048576;
     const mimeType = uploadInfo?.mimeType ?? "application/pdf";
+    const purpose: AssetPurpose = uploadInfo?.purpose ?? "NOTE_ASSET";
 
     if (uploadInfo) {
-      const { noteId } = uploadInfo;
-      if (!mockNoteAssets[noteId]) {
-        mockNoteAssets[noteId] = [];
-      }
-      // 파일 타입 추론 (서버 응답과 동일하게 소문자)
-      const fileType = mimeType.startsWith("image/")
-        ? "image"
-        : mimeType === "application/pdf"
-          ? "pdf"
-          : "docx";
-      mockNoteAssets[noteId].push({
-        assetId: assetIdNum,
-        fileName,
-        fileSize,
-        mimeType,
-        fileType,
-        source: "upload",
-        ocrStatus: "processing",
-        thumbnailUrl: null,
-        createdAt: new Date().toISOString(),
-      });
       pendingUploads.delete(assetIdNum);
-      console.log(
-        `[MSW] 에셋 등록 완료: noteId=${noteId}, assetId=${assetIdNum}, fileName=${fileName}`,
-      );
-
-      // OCR 완료 시뮬레이션: 5초 후 ocrStatus → completed, thumbnailUrl 설정
-      setTimeout(() => {
-        const assets = mockNoteAssets[noteId];
-        const target = assets?.find((a) => a.assetId === assetIdNum);
-        if (target) {
-          target.ocrStatus = "completed";
-          // 업로드된 바이너리가 있으면 mock-files URL로, 없으면 placeholder
-          if (uploadedFiles.has(assetIdNum)) {
-            target.thumbnailUrl = `${BASE_URL}/api/mock-files/${assetIdNum}`;
-          } else {
-            target.thumbnailUrl = mimeType.startsWith("image/")
-              ? `https://placehold.co/240x140/dbeafe/1e40af?text=${encodeURIComponent(fileName)}`
-              : `https://placehold.co/240x140/e2e8f0/475569?text=PDF`;
-          }
-          console.log(
-            `[MSW] OCR 완료 시뮬레이션: assetId=${assetIdNum}, thumbnailUrl=${target.thumbnailUrl}`,
-          );
+      if (purpose === "NOTE_ASSET") {
+        const { noteId } = uploadInfo;
+        if (!mockNoteAssets[noteId]) {
+          mockNoteAssets[noteId] = [];
         }
-      }, 5000);
+        // 파일 타입 추론 (서버 응답과 동일하게 소문자)
+        const fileType = mimeType.startsWith("image/")
+          ? "image"
+          : mimeType === "application/pdf"
+            ? "pdf"
+            : "docx";
+        mockNoteAssets[noteId].push({
+          assetId: assetIdNum,
+          fileName,
+          fileSize,
+          mimeType,
+          fileType,
+          source: "upload",
+          ocrStatus: "processing",
+          thumbnailUrl: null,
+          createdAt: new Date().toISOString(),
+        });
+        console.log(
+          `[MSW] 에셋 등록 완료: noteId=${noteId}, assetId=${assetIdNum}, fileName=${fileName}`,
+        );
+
+        // OCR 완료 시뮬레이션: 5초 후 ocrStatus → completed, thumbnailUrl 설정
+        setTimeout(() => {
+          const assets = mockNoteAssets[noteId];
+          const target = assets?.find((a) => a.assetId === assetIdNum);
+          if (target) {
+            target.ocrStatus = "completed";
+            // 업로드된 바이너리가 있으면 mock-files URL로, 없으면 placeholder
+            if (uploadedFiles.has(assetIdNum)) {
+              target.thumbnailUrl = `${BASE_URL}/api/mock-files/${assetIdNum}`;
+            } else {
+              target.thumbnailUrl = mimeType.startsWith("image/")
+                ? `https://placehold.co/240x140/dbeafe/1e40af?text=${encodeURIComponent(fileName)}`
+                : `https://placehold.co/240x140/e2e8f0/475569?text=PDF`;
+            }
+            console.log(
+              `[MSW] OCR 완료 시뮬레이션: assetId=${assetIdNum}, thumbnailUrl=${target.thumbnailUrl}`,
+            );
+          }
+        }, 5000);
+      }
     }
 
     const response: UploadConfirmResponse = {
       assetId: assetIdNum,
+      purpose,
+      ...(purpose === "TURN_ATTACHMENT" && {
+        attachmentId: crypto.randomUUID(),
+      }),
       fileName,
       fileSize,
       mimeType,

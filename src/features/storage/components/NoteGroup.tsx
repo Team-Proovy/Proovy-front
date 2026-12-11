@@ -5,7 +5,6 @@ import type { AssetSummaryDto } from "../api/assets_types";
 import {
   mapAssetSource,
   mapAssetCategory,
-  mapOcrStatus,
 } from "../utils/asset-mapper";
 import { ContentGrid } from "@/shared/layout/ContentGrid";
 
@@ -107,7 +106,9 @@ export const NoteGroup = ({
                 thumbnailUrl={asset.thumbnailUrl}
                 mimeType={asset.mimeType}
                 fileCategory={mapAssetCategory(asset.fileCategory)}
-                ocrStatus={mapOcrStatus(asset.ocrStatus)}
+                indexStatus={asset.indexStatus}
+                indexedPages={asset.indexedPages}
+                totalPages={asset.totalPages}
                 isSelected={selectedIds.includes(asset.assetId)}
                 isSelectMode={isSelectMode}
                 onSelect={() => toggleIdSelection(asset.assetId)}

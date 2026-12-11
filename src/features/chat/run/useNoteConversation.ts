@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { Attachment } from "@/features/editor/hooks/useAttachments";
 import type {
   ConversationMessage,
   NoteId,
   Uuid,
 } from "@/shared/contracts/browser_run_v1";
-import { RunApiError } from "@/features/run/api";
+import { createRequestId, RunApiError } from "@/features/run/api";
 import { selectIsActive, selectIsTerminal } from "@/features/run/model";
 import type { RunState } from "@/features/run/model";
 import { useRunSession } from "@/features/run/session";
@@ -64,11 +65,15 @@ export interface ComposerState {
 export interface DraftRestore {
   id: number;
   text: string;
+  attachments?: Attachment[];
+  rejectionCode?: string | null;
 }
 
 export interface ConversationSendInput extends RunSessionInput {
   /** 첨부·#파일 멘션·@도구 (browser-run-v1 요청에 담을 수 없어 S09·S11 전까지 보내지 않는다) */
   hasUnsupportedParts?: boolean;
+  /** 비동기 접수 거절 시 입력창에 함께 복원할 첨부 목록 */
+  attachments?: Attachment[];
 }
 
 /** 연결 중(접수 대기 포함). `useHomeSend`의 대기 판정과 같다. */
@@ -152,15 +157,34 @@ export const useNoteConversation = (noteId: NoteId) => {
   );
   /** 마지막 전송의 requestId — 접수 전 자리와 접수 뒤 run 자리가 같은 key를 쓴다. */
   const [lastRequestId, setLastRequestId] = useState<Uuid | null>(null);
+  const sentAttachmentsByRequestRef = useRef<Map<Uuid, Attachment[]>>(
+    new Map(),
+  );
+  const [acceptedAttachmentIds, setAcceptedAttachmentIds] = useState<{
+    requestId: Uuid;
+    ids: string[];
+  } | null>(null);
 
   // 세션의 run을 화면 목록에 남긴다(새 질문으로 세션 run이 바뀌어도 앞 run의 결과는 그대로 보인다).
   const currentRun = snapshot.run;
   if (currentRun.runId !== null && !liveRuns.includes(currentRun))
     setLiveRuns((prev) => upsertLiveRun(prev, currentRun));
 
-  const restoreDraft = useCallback((text: string) => {
-    setDraftRestore((prev) => ({ id: (prev?.id ?? 0) + 1, text }));
-  }, []);
+  const restoreDraft = useCallback(
+    (
+      text: string,
+      attachments?: Attachment[],
+      rejectionCode?: string | null,
+    ) => {
+      setDraftRestore((prev) => ({
+        id: (prev?.id ?? 0) + 1,
+        text,
+        ...(attachments && attachments.length > 0 && { attachments }),
+        ...(rejectionCode !== undefined && { rejectionCode }),
+      }));
+    },
+    [],
+  );
 
   /** 최신 페이지를 다시 읽어 이력에 합친다(409로 다른 탭의 질문에 붙었을 때 그 질문을 보이려고). */
   const refreshLatest = useCallback(async () => {
@@ -187,7 +211,15 @@ export const useNoteConversation = (noteId: NoteId) => {
       if (!draft || isInFlight(current) || isStalled(current)) return;
       const conflict = current.origin === "active_run_conflict";
       if (!conflict && !problem) return;
-      if (problem?.kind !== "invalid_request") restoreDraft(draft.text);
+      const reqId = current.pendingRequestId ?? current.run.identity.requestId;
+      const savedAttachments = reqId
+        ? sentAttachmentsByRequestRef.current.get(reqId)
+        : undefined;
+      if (reqId) sentAttachmentsByRequestRef.current.delete(reqId);
+      const rejectionCode =
+        problem?.kind === "rejected" ? problem.detail.code : null;
+      if (problem?.kind !== "invalid_request")
+        restoreDraft(draft.text, savedAttachments, rejectionCode);
       if (conflict) {
         setLocalNotice(ACTIVE_RUN_CONFLICT_NOTICE);
         void refreshLatest();
@@ -242,17 +274,32 @@ export const useNoteConversation = (noteId: NoteId) => {
   }, [registry, noteId, session, historyAttempt]);
 
   // 접수(run.created)와 terminal 뒤 잔액·프로필·노트 제목·목록을 다시 읽는다(차감·제목은 Server가 한다).
+  // 단, 본인 전송(origin === "send")이 접수된 경우에만 해당 requestId의 첨부 캐시를 소비 처리한다(409 타인 run 제외).
   const runId = snapshot.run.runId;
+  const acceptedRequestId =
+    snapshot.origin === "send" && runId !== null
+      ? snapshot.run.identity.requestId
+      : null;
   const isTerminal = selectIsTerminal(snapshot.run);
   useEffect(() => {
     if (runId === null) return;
+    if (acceptedRequestId !== null) {
+      const sentAtts = sentAttachmentsByRequestRef.current.get(acceptedRequestId);
+      if (sentAtts) {
+        setAcceptedAttachmentIds({
+          requestId: acceptedRequestId,
+          ids: sentAtts.map((a) => a.id),
+        });
+        sentAttachmentsByRequestRef.current.delete(acceptedRequestId);
+      }
+    }
     void queryClient.invalidateQueries({ queryKey: creditKeys.all });
     void queryClient.invalidateQueries({ queryKey: userKeys.profile() });
     void queryClient.invalidateQueries({
       queryKey: [...noteKeys.all, "detail", noteId],
     });
     void queryClient.invalidateQueries({ queryKey: noteKeys.lists() });
-  }, [queryClient, noteId, runId, isTerminal]);
+  }, [queryClient, noteId, runId, acceptedRequestId, isTerminal]);
 
   const retryHistory = useCallback(() => {
     setHistory({ status: "loading" });
@@ -294,14 +341,21 @@ export const useNoteConversation = (noteId: NoteId) => {
 
   /** 새 질문. Server에 보냈으면 true(입력창을 비운다), 보내지 않았으면 false(입력창 유지). */
   const send = useCallback(
-    ({ hasUnsupportedParts, ...input }: ConversationSendInput) => {
+    ({ hasUnsupportedParts, attachments, ...input }: ConversationSendInput) => {
       if (hasUnsupportedParts) {
         setLocalNotice(ATTACHMENT_NOTICE);
         return false;
       }
       setLocalNotice(null);
-      const result = session.send(input);
-      if (!result.ok) return false;
+      const requestId = createRequestId();
+      if (attachments && attachments.length > 0) {
+        sentAttachmentsByRequestRef.current.set(requestId, attachments);
+      }
+      const result = session.send(input, { requestId });
+      if (!result.ok) {
+        sentAttachmentsByRequestRef.current.delete(requestId);
+        return false;
+      }
       setInputs((prev) => new Map(prev).set(result.requestId, input));
       setLastRequestId(result.requestId);
       return true;
@@ -381,6 +435,7 @@ export const useNoteConversation = (noteId: NoteId) => {
     reconnect,
     draftRestore,
     restoreDraft,
+    acceptedAttachmentIds,
     snapshot,
   };
 };
