@@ -11,6 +11,7 @@ import {
 } from "vitest";
 import { createRunApiClient } from "@/features/run/api";
 import type { RunStreamOptions } from "@/features/run/api";
+import { encodeSse } from "@/features/run/api/test_streams";
 import {
   getConversationFixture,
   getStreamFixture,
@@ -431,6 +432,471 @@ describe("무수신 watchdog — half-open 재접속 (#315)", () => {
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(session.getSnapshot().connection).toBe("idle");
     expect(requestsOf(mock, "GET", "/events")).toHaveLength(0);
+  });
+});
+
+describe("콜드 스타트 header 대기·모호한 첫 응답 회귀", () => {
+  it("느린 초기 header(idle 초과·header 미만)는 첫 POST로 수신하고, 이후 body 무수신만 짧은 idle로 끊어 cursor 재접속한다", async () => {
+    let delayedOnce = false;
+    const delayedFetch: typeof fetch = async (input, init) => {
+      if (
+        !delayedOnce &&
+        String(input).endsWith("/api/conversations") &&
+        (init?.method ?? "GET") === "POST"
+      ) {
+        delayedOnce = true;
+        await new Promise<void>((resolve, reject) => {
+          const onAbort = () => {
+            clearTimeout(timer);
+            reject(new DOMException("aborted", "AbortError"));
+          };
+          const timer = setTimeout(() => {
+            init?.signal?.removeEventListener("abort", onAbort);
+            resolve();
+          }, 220);
+          if (init?.signal?.aborted) onAbort();
+          else init?.signal?.addEventListener("abort", onAbort, { once: true });
+        });
+      }
+      return globalThis.fetch(input, init);
+    };
+
+    const splitApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: delayedFetch,
+      auth: { getAccessToken: () => "test-token" },
+      connectHeaderTimeoutMs: 500,
+      streamIdleTimeoutMs: 120,
+    });
+    const { mock, create, delays } = setup({}, { api: splitApi });
+    mock.injectFault("conversation", { kind: "stall", afterFrames: 4 });
+
+    const session = create();
+    const states: string[] = [];
+    session.subscribe(() => {
+      const next = session.getSnapshot().connection;
+      if (states.at(-1) !== next) states.push(next);
+    });
+    session.send(QUESTION);
+    expect(session.getSnapshot().connection).toBe("connecting");
+    const done = await waitFor(session, isTerminal);
+
+    const runId = done.run.runId!;
+    // 220ms header 지연은 120ms idle에 걸리지 않아 POST는 1번만 보낸다.
+    expect(requestsOf(mock, "POST", "/api/conversations")).toHaveLength(1);
+    // send 초기화(idle) → connecting → streaming → backoff → connecting → streaming → idle 구분 유지
+    expect(states).toEqual([
+      "idle",
+      "connecting",
+      "streaming",
+      "backoff",
+      "connecting",
+      "streaming",
+      "idle",
+    ]);
+    // 4번째 frame 뒤 body 무수신은 120ms idle에 걸려 cursor로 GET /events 재접속한다.
+    expect(
+      requestsOf(mock, "GET", "/events").map((entry) => entry.lastEventId),
+    ).toEqual([`${runId}:4`]);
+    expect(delays).toEqual([750]);
+    expectSameAsCleanStream(done.run, mock);
+  });
+
+  it("첫 POST가 모호하게 header timeout으로 끊겨도(서버는 이미 접수) 같은 requestId로 backoff 재전송해 중복 run 없이 replay한다", async () => {
+    let postAttempt = 0;
+    let firstServerCommit: Promise<void> | null = null;
+    const ambiguousFirstFetch: typeof fetch = async (input, init) => {
+      if (
+        String(input).endsWith("/api/conversations") &&
+        (init?.method ?? "GET") === "POST"
+      ) {
+        postAttempt += 1;
+        if (postAttempt === 1) {
+          // 서버에는 실제 요청이 도달해 접수(commit)됐지만 응답 header는 클라이언트에 닿기 전에 timeout되는 상황
+          const commitController = new AbortController();
+          firstServerCommit = globalThis
+            .fetch(input, { ...init, signal: commitController.signal })
+            .then(() => {
+              commitController.abort();
+            });
+          return new Promise<Response>((_resolve, reject) => {
+            const onAbort = () =>
+              reject(new DOMException("aborted", "AbortError"));
+            if (init?.signal?.aborted) onAbort();
+            else
+              init?.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        await firstServerCommit;
+      }
+      return globalThis.fetch(input, init);
+    };
+
+    const coldApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: ambiguousFirstFetch,
+      auth: { getAccessToken: () => "test-token" },
+      connectHeaderTimeoutMs: 100,
+      streamIdleTimeoutMs: 400,
+    });
+    const { mock, create, delays } = setup({}, { api: coldApi });
+    const session = create();
+    const sent = session.send(QUESTION);
+    expect(sent.ok).toBe(true);
+
+    const done = await waitFor(session, isTerminal);
+    const posts = requestsOf(mock, "POST", "/api/conversations");
+    expect(posts).toHaveLength(2);
+    expect(new Set(posts.map((entry) => entry.requestId))).toEqual(
+      new Set([sent.ok && sent.requestId]),
+    );
+    expect(mock.listRunIds()).toHaveLength(1);
+    expect(delays).toEqual([750]);
+    expectSameAsCleanStream(done.run, mock);
+  });
+
+  it("모호한 첫 응답이 재시도 상한까지 실패해도 reconnect()가 같은 requestId로 다시 보내 중복 run 없이 replay한다", async () => {
+    let postAttempt = 0;
+    let firstServerCommit: Promise<void> | null = null;
+    const hangFirstThreeFetch: typeof fetch = async (input, init) => {
+      if (
+        String(input).endsWith("/api/conversations") &&
+        (init?.method ?? "GET") === "POST"
+      ) {
+        postAttempt += 1;
+        if (postAttempt === 1) {
+          // 첫 요청은 서버가 접수했지만 응답 header가 유실됐다.
+          const commitController = new AbortController();
+          firstServerCommit = globalThis
+            .fetch(input, { ...init, signal: commitController.signal })
+            .then(() => {
+              commitController.abort();
+            });
+        }
+        if (postAttempt <= 3) {
+          return new Promise<Response>((_resolve, reject) => {
+            const onAbort = () =>
+              reject(new DOMException("aborted", "AbortError"));
+            if (init?.signal?.aborted) onAbort();
+            else
+              init?.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+        await firstServerCommit;
+      }
+      return globalThis.fetch(input, init);
+    };
+
+    const coldApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: hangFirstThreeFetch,
+      auth: { getAccessToken: () => "test-token" },
+      connectHeaderTimeoutMs: 40,
+      streamIdleTimeoutMs: 400,
+    });
+    const { mock, create, delays } = setup(
+      {},
+      {
+        api: coldApi,
+        backoff: { ...RECONNECT_BACKOFF, maxAttempts: 2 },
+      },
+    );
+    const session = create();
+    const sent = session.send(QUESTION);
+    expect(sent.ok).toBe(true);
+
+    const stopped = await waitFor(
+      session,
+      (snapshot) => snapshot.connection === "stopped",
+    );
+    expect(stopped).toMatchObject({
+      problem: { kind: "reconnect_exhausted", attempts: 2 },
+      draft: QUESTION,
+      pendingRequestId: sent.ok ? sent.requestId : null,
+    });
+    expect(delays).toEqual([750, 1_500]);
+
+    expect(session.reconnect()).toBe(true);
+    const done = await waitFor(session, isTerminal);
+    const posts = requestsOf(mock, "POST", "/api/conversations");
+    // 1회차(서버 접수) + 4회차(reconnect replay) = 실제 서버 도달 2건 모두 같은 requestId, run은 1개
+    expect(posts).toHaveLength(2);
+    expect(new Set(posts.map((entry) => entry.requestId))).toEqual(
+      new Set([sent.ok && sent.requestId]),
+    );
+    expect(mock.listRunIds()).toHaveLength(1);
+    expectSameAsCleanStream(done.run, mock);
+  });
+
+  it("콜드 스타트 header timeout 뒤 재전송에서 다른 활성 run과 충돌(409 RUN4091)하면 같은 requestId를 유지한 채 activeRunId에 부착한다", async () => {
+    let postAttempt = 0;
+    const firstTimeoutThenForwardFetch: typeof fetch = async (input, init) => {
+      if (
+        String(input).endsWith("/api/conversations") &&
+        (init?.method ?? "GET") === "POST"
+      ) {
+        postAttempt += 1;
+        if (postAttempt === 1) {
+          return new Promise<Response>((_resolve, reject) => {
+            const onAbort = () =>
+              reject(new DOMException("aborted", "AbortError"));
+            if (init?.signal?.aborted) onAbort();
+            else
+              init?.signal?.addEventListener("abort", onAbort, { once: true });
+          });
+        }
+      }
+      return globalThis.fetch(input, init);
+    };
+
+    const coldApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: firstTimeoutThenForwardFetch,
+      auth: { getAccessToken: () => "test-token" },
+      connectHeaderTimeoutMs: 60,
+      streamIdleTimeoutMs: 400,
+    });
+    const { mock, create, delays } = setup({}, { api: coldApi });
+    const activeRunId = mock.seedRun({ noteId: "5", committed: 6 });
+    const session = create({ noteId: "5" });
+    const sent = session.send(QUESTION);
+    expect(sent.ok).toBe(true);
+
+    const attached = await waitFor(
+      session,
+      (snapshot) => snapshot.run.lastSeq === 6,
+    );
+    expect(attached).toMatchObject({
+      origin: "active_run_conflict",
+      draft: QUESTION,
+      pendingRequestId: sent.ok ? sent.requestId : null,
+      run: { runId: activeRunId },
+    });
+    expect(delays).toEqual([750]);
+    const posts = requestsOf(mock, "POST", "/api/conversations");
+    expect(posts).toHaveLength(1);
+    expect(posts[0].requestId).toBe(sent.ok ? sent.requestId : null);
+
+    mock.commit(activeRunId);
+    const done = await waitFor(session, isTerminal);
+    expectSameAsCleanStream(done.run, mock);
+  });
+
+  it("콜드 스타트 header 대기 중 dispose하면 fetch를 즉시 중단하고 재시도하지 않는다", async () => {
+    const signals: (AbortSignal | null | undefined)[] = [];
+    const hangingPostFetch: typeof fetch = (_input, init) => {
+      signals.push(init?.signal);
+      return new Promise<Response>((_resolve, reject) => {
+        const onAbort = () => reject(new DOMException("aborted", "AbortError"));
+        if (init?.signal?.aborted) onAbort();
+        else init?.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    };
+
+    const coldApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: hangingPostFetch,
+      auth: { getAccessToken: () => "test-token" },
+      connectHeaderTimeoutMs: 500,
+      streamIdleTimeoutMs: 120,
+    });
+    const { create, delays } = setup({}, { api: coldApi });
+    const session = create();
+    session.send(QUESTION);
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+
+    session.dispose();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(session.getSnapshot().connection).toBe("idle");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(signals).toHaveLength(1);
+    expect(delays).toEqual([]);
+  });
+
+  /** 200 SSE header만 먼저 전달하고 frame은 테스트가 직접 밀어 넣는 응답 */
+  const createControlledSseResponse = () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    let isCanceled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+      },
+      cancel() {
+        isCanceled = true;
+      },
+    });
+    return {
+      response: new Response(stream, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+      }),
+      push: (text: string) => controller.enqueue(encodeSse(text)),
+      close: () => controller.close(),
+      isCanceled: () => isCanceled,
+    };
+  };
+
+  const toSseBlocks = (sse: string) =>
+    sse
+      .split("\n\n")
+      .filter(Boolean)
+      .map((block) => `${block}\n\n`);
+
+  it("초기 POST는 SSE header가 열려도 첫 frame(run.created) 전에는 connecting을 유지하고, run.created 수신 시 streaming으로 전환한다", async () => {
+    const fixture = getStreamFixture("substantive-completed");
+    const blocks = toSseBlocks(fixture.sse);
+    const openSse = createControlledSseResponse();
+    let headerDelivered = false;
+    const controlledApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: vi.fn(async () => {
+        headerDelivered = true;
+        return openSse.response;
+      }) as typeof fetch,
+      auth: { getAccessToken: () => "test-token" },
+    });
+
+    const { create } = setup({}, { api: controlledApi });
+    const session = create();
+    const sent = session.send(QUESTION);
+    expect(sent.ok).toBe(true);
+
+    await vi.waitFor(() => expect(headerDelivered).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // header가 열려 onOpen이 호출된 뒤에도 run.created 전에는 접수 완료(streaming)가 아니다.
+    expect(session.getSnapshot()).toMatchObject({
+      connection: "connecting",
+      draft: QUESTION,
+      pendingRequestId: sent.ok ? sent.requestId : null,
+      canSend: false,
+      canCancel: false,
+      run: { runId: null, lastSeq: 0 },
+    });
+
+    // run.created 도착 시점에 비로소 streaming + 접수 완료로 전환된다.
+    openSse.push(blocks[0]);
+    const accepted = await waitFor(
+      session,
+      (snapshot) => snapshot.run.runId !== null,
+    );
+    expect(accepted).toMatchObject({
+      connection: "streaming",
+      draft: null,
+      canCancel: true,
+      run: { runId: fixture.runId, status: "PENDING", lastSeq: 1 },
+    });
+
+    for (const block of blocks.slice(1)) openSse.push(block);
+    openSse.close();
+    const done = await waitFor(session, isTerminal);
+    expect(done.run.status).toBe("COMPLETED");
+  });
+
+  it("초기 POST header가 열린 뒤 첫 frame 없이 body가 stall되면 streaming을 거치지 않고 같은 requestId로 재전송해 replay한다", async () => {
+    let postAttempt = 0;
+    let firstServerCommit: Promise<void> | null = null;
+    const openSilentSse = createControlledSseResponse();
+    const headersThenStallFetch: typeof fetch = async (input, init) => {
+      if (
+        String(input).endsWith("/api/conversations") &&
+        (init?.method ?? "GET") === "POST"
+      ) {
+        postAttempt += 1;
+        if (postAttempt === 1) {
+          const commitController = new AbortController();
+          firstServerCommit = globalThis
+            .fetch(input, { ...init, signal: commitController.signal })
+            .then(() => {
+              commitController.abort();
+            });
+          return openSilentSse.response;
+        }
+        await firstServerCommit;
+      }
+      return globalThis.fetch(input, init);
+    };
+
+    const splitApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: headersThenStallFetch,
+      auth: { getAccessToken: () => "test-token" },
+      connectHeaderTimeoutMs: 500,
+      streamIdleTimeoutMs: 120,
+    });
+    const { mock, create, delays } = setup({}, { api: splitApi });
+    const session = create();
+    const states: string[] = [];
+    session.subscribe(() => {
+      const next = session.getSnapshot().connection;
+      if (states.at(-1) !== next) states.push(next);
+    });
+    const sent = session.send(QUESTION);
+    expect(sent.ok).toBe(true);
+
+    const done = await waitFor(session, isTerminal);
+    const posts = requestsOf(mock, "POST", "/api/conversations");
+    expect(posts).toHaveLength(2);
+    expect(new Set(posts.map((entry) => entry.requestId))).toEqual(
+      new Set([sent.ok && sent.requestId]),
+    );
+    expect(mock.listRunIds()).toHaveLength(1);
+    expect(openSilentSse.isCanceled()).toBe(true);
+    expect(delays).toEqual([750]);
+    // 1회차는 header가 열렸지만 run.created 없이 stall됐으므로 streaming을 거치지 않았다.
+    expect(states).toEqual([
+      "idle",
+      "connecting",
+      "backoff",
+      "connecting",
+      "streaming",
+      "idle",
+    ]);
+    expectSameAsCleanStream(done.run, mock);
+  });
+
+  it("이미 식별된 run의 GET /events 재접속은 새 frame 도착 전이라도 SSE header 직후 streaming으로 전환한다", async () => {
+    const openEventsSse = createControlledSseResponse();
+    let eventsHeadersDelivered = false;
+    let remainingSse = "";
+    const reconnectFetch: typeof fetch = async (input, init) => {
+      if (
+        String(input).includes("/api/ai-runs/") &&
+        String(input).endsWith("/events")
+      ) {
+        // mock에서 남은 replay frame을 받아 두되, SSE header만 먼저 열고 frame 전달은 보류한다.
+        const upstream = await globalThis.fetch(input, init);
+        remainingSse = await upstream.text();
+        eventsHeadersDelivered = true;
+        return openEventsSse.response;
+      }
+      return globalThis.fetch(input, init);
+    };
+
+    const reconnectApi = createRunApiClient({
+      baseUrl: BASE_URL,
+      fetch: reconnectFetch,
+      auth: { getAccessToken: () => "test-token" },
+    });
+    const { mock, create } = setup({}, { api: reconnectApi });
+    mock.injectFault("conversation", { kind: "disconnect", afterFrames: 4 });
+
+    const session = create();
+    session.send(QUESTION);
+    await vi.waitFor(() => expect(eventsHeadersDelivered).toBe(true));
+
+    // 새 frame(seq 5+) 도착 전에도 이미 식별된 run의 재접속이므로 즉시 streaming 상태다.
+    const reconnected = await waitFor(
+      session,
+      (snapshot) =>
+        snapshot.connection === "streaming" && snapshot.run.lastSeq === 4,
+    );
+    expect(reconnected.reconnect).toBeNull();
+    expect(reconnected.run.runId).not.toBeNull();
+
+    openEventsSse.push(remainingSse);
+    openEventsSse.close();
+    const done = await waitFor(session, isTerminal);
+    expectSameAsCleanStream(done.run, mock);
   });
 });
 

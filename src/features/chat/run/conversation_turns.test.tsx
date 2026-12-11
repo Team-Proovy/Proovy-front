@@ -32,6 +32,34 @@ describe("buildConversationTurns", () => {
     expect(accepted[0].user?.text).toBe("질문");
   });
 
+  it("접수 전 재시도가 소진(stalled)되면 질문과 requestId key는 유지하고 pending 스피너는 숨기며, 재시도 시 다시 보인다", () => {
+    const stalled = buildConversationTurns([], [], new Map(), {
+      key: requestId,
+      input,
+      stalled: true,
+    });
+    expect(stalled).toHaveLength(1);
+    expect(stalled[0]).toMatchObject({
+      key: requestId,
+      runId: null,
+      user: { text: "질문", latex: null },
+      assistant: null,
+    });
+
+    const retrying = buildConversationTurns([], [], new Map(), {
+      key: requestId,
+      input,
+      stalled: false,
+    });
+    expect(retrying).toHaveLength(1);
+    expect(retrying[0]).toMatchObject({
+      key: requestId,
+      runId: null,
+      user: { text: "질문", latex: null },
+      assistant: { kind: "pending" },
+    });
+  });
+
   const history: ConversationMessage[] = [
     {
       messageId: userMessageId,
