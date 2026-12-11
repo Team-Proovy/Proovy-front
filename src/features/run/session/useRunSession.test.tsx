@@ -48,11 +48,23 @@ describe("useRunSession", () => {
     act(() => {
       session.send({ text: "이 문제를 풀어줘" });
     });
-    expect(result.current.connection).toBe("streaming");
+    // 초기 POST는 SSE header가 열려도 run.created 전에는 접수 완료(streaming)로 보이지 않는다.
+    expect(result.current.connection).toBe("connecting");
+    expect(result.current.run.runId).toBeNull();
+    expect(result.current.draft).toEqual({ text: "이 문제를 풀어줘" });
     expect(result.current.canSend).toBe(false);
+    expect(result.current.canCancel).toBe(false);
 
     act(() => {
-      for (const frame of frames.slice(0, 3)) manual.push(frame);
+      manual.push(frames[0]); // run.created
+    });
+    expect(result.current.connection).toBe("streaming");
+    expect(result.current.run.runId).toBe(frames[0].runId);
+    expect(result.current.draft).toBeNull();
+    expect(result.current.canCancel).toBe(true);
+
+    act(() => {
+      for (const frame of frames.slice(1, 3)) manual.push(frame);
     });
     expect(result.current.run.lastSeq).toBe(3);
     expect(selectActivities(result.current.run)).toHaveLength(1);

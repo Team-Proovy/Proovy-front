@@ -37,9 +37,15 @@ export interface RunApiClientOptions {
   fetch?: typeof fetch;
   auth?: RunApiAuth;
   /**
-   * SSE 무수신 감시 시간(ms, 양수 또는 null) — 응답 header 대기와 body 수신 모두. 기본 heartbeat 3회분
-   * (`RUN_STREAM_IDLE_TIMEOUT_MS`), null이면 감시하지 않는다. 넘으면 그 연결은 `interrupted`(`stalled`)로 끝나고
-   * 세션이 마지막 frame id로 재접속한다.
+   * SSE 초기 응답 header 대기 시간(ms, 양수 또는 null). 기본 `RUN_CONNECT_HEADER_TIMEOUT_MS`(75초),
+   * null이면 header 대기를 시간으로 끊지 않는다. 넘으면 그 연결은 `interrupted`(`stalled`)로 끝나고
+   * 세션이 같은 requestId(또는 마지막 cursor)로 재접속한다.
+   */
+  connectHeaderTimeoutMs?: number | null;
+  /**
+   * SSE header 수신 뒤 body 무수신 감시 시간(ms, 양수 또는 null). 기본 heartbeat 3회분
+   * (`RUN_STREAM_IDLE_TIMEOUT_MS`, 45초), null이면 감시하지 않는다. 넘으면 그 연결은
+   * `interrupted`(`stalled`)로 끝나고 세션이 마지막 frame id로 재접속한다.
    */
   streamIdleTimeoutMs?: number | null;
 }
@@ -101,6 +107,13 @@ const raceAbort = <T>(promise: Promise<T>, signal?: AbortSignal | null) => {
 const SSE_ACCEPT = "text/event-stream";
 const JSON_ACCEPT = "application/json";
 
+/**
+ * SSE 초기 응답 header 대기 시간 기본값(75초).
+ * Cloud Run `min-instances=0` 콜드 스타트 중 `run.created` 전 조기 중단(ambiguous acceptance)을 줄이기 위해
+ * header 수신 뒤 body 무수신 감시(`RUN_STREAM_IDLE_TIMEOUT_MS`, 45초)와 분리해 둔다.
+ */
+export const RUN_CONNECT_HEADER_TIMEOUT_MS = 75_000;
+
 export const createRunApiClient = ({
   baseUrl = import.meta.env.VITE_API_BASE_URL || "",
   fetch: fetchImpl = (...args) => globalThis.fetch(...args),
@@ -108,6 +121,7 @@ export const createRunApiClient = ({
     getAccessToken: tokenUtils.getAccessToken,
     refreshAccessToken,
   },
+  connectHeaderTimeoutMs = RUN_CONNECT_HEADER_TIMEOUT_MS,
   streamIdleTimeoutMs = RUN_STREAM_IDLE_TIMEOUT_MS,
 }: RunApiClientOptions = {}) => {
   const send = async (path: string, init: RequestInit) => {
@@ -144,31 +158,41 @@ export const createRunApiClient = ({
         ? { reason: "aborted", lastEventId }
         : { reason: "interrupted", cause: "network", error, lastEventId };
 
-    // 응답 header 대기도 무수신 감시한다. 중간 proxy 뒤 upstream이 half-open이면 header조차 오지 않는다
-    // (1.99 재현: dev proxy ↔ Server 단절 직후의 재접속). header 뒤로는 reader가 같은 시간으로 감시한다.
+    // 응답 header 대기와 header 수신 뒤 body 무수신 감시는 별도 예산을 쓴다.
+    // 콜드 스타트에서는 첫 header가 45초를 넘길 수 있고, header 뒤 half-open 단절은
+    // reader가 heartbeat 3회분(45초)으로 계속 감시한다.
     const connection = new AbortController();
     const forwardAbort = () => connection.abort(signal?.reason);
     if (signal?.aborted) forwardAbort();
     else signal?.addEventListener("abort", forwardAbort, { once: true });
-    let stalled = false;
+    let headerTimedOut = false;
     const headerTimer =
-      streamIdleTimeoutMs == null
+      connectHeaderTimeoutMs == null || signal?.aborted
         ? undefined
         : setTimeout(() => {
-            stalled = true;
-            connection.abort(new Error("run stream idle timeout"));
-          }, streamIdleTimeoutMs);
+            headerTimedOut = true;
+            connection.abort(new Error("run stream header timeout"));
+          }, connectHeaderTimeoutMs);
 
     try {
       let response: Response;
       try {
         response = await send(path, { ...init, signal: connection.signal });
       } catch (error) {
-        if (stalled && !signal?.aborted)
+        if (headerTimedOut && !signal?.aborted)
           return { reason: "interrupted", cause: "stalled", lastEventId };
         return failConnection(error);
       } finally {
         clearTimeout(headerTimer);
+      }
+
+      if (signal?.aborted) {
+        await response.body?.cancel().catch(() => {});
+        return { reason: "aborted", lastEventId };
+      }
+      if (headerTimedOut) {
+        await response.body?.cancel().catch(() => {});
+        return { reason: "interrupted", cause: "stalled", lastEventId };
       }
 
       const contentType = response.headers.get("Content-Type") ?? "";

@@ -1,4 +1,9 @@
-export { createRunApiClient, isEventId, runApi } from "./run_api_client";
+export {
+  createRunApiClient,
+  isEventId,
+  RUN_CONNECT_HEADER_TIMEOUT_MS,
+  runApi,
+} from "./run_api_client";
 export type {
   ConversationMessagesQuery,
   RunApiAuth,
@@ -32,6 +37,7 @@ export type {
 export {
   createSseParser,
   readRunStream,
+  RUN_STREAM_IDLE_TIMEOUT_MS,
   SseProtocolError,
   toBrowserFrame,
 } from "./sse_reader";
