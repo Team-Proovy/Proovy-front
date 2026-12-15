@@ -14,12 +14,16 @@ import {
   getRunStatusFixture,
   getStreamFixture,
 } from "@/test/contracts/browser_run_fixtures";
-import { createRunApiClient, isEventId } from "./run_api_client";
+import {
+  createRunApiClient,
+  isEventId,
+  RUN_CONNECT_HEADER_TIMEOUT_MS,
+} from "./run_api_client";
 import { RUN_STREAM_IDLE_TIMEOUT_MS } from "./sse_reader";
 import type { RunApiAuth } from "./run_api_client";
 import { RunApiError } from "./run_api_error";
 import { createConversationRequest } from "./run_request";
-import { jsonResponse, sseResponse } from "./test_streams";
+import { encodeSse, jsonResponse, sseResponse } from "./test_streams";
 
 const BASE_URL = "http://localhost:8080";
 
@@ -203,8 +207,8 @@ describe("streamConversation — POST /api/conversations", () => {
   });
 });
 
-describe("무수신 watchdog — 응답 header 대기 (#315)", () => {
-  /** header가 오지 않는 연결(half-open upstream 앞의 dev proxy). abort하면 fetch처럼 reject한다. */
+describe("무수신 watchdog — 응답 header 대기와 body 감시 분리 (#315 · cold-start)", () => {
+  /** header가 오지 않는 연결(half-open upstream·콜드 스타트 지연). abort하면 fetch처럼 reject한다. */
   const hangingFetch = () =>
     vi.fn(
       (_input: RequestInfo | URL, init?: RequestInit) =>
@@ -214,9 +218,36 @@ describe("무수신 watchdog — 응답 header 대기 (#315)", () => {
           );
         }),
     );
+
+  const createPushResponse = () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    let isCanceled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+      },
+      cancel() {
+        isCanceled = true;
+      },
+    });
+    return {
+      response: new Response(body, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream;charset=UTF-8" },
+      }),
+      push: (text: string) => controller.enqueue(encodeSse(text)),
+      isCanceled: () => isCanceled,
+    };
+  };
+
   const runId = getStreamFixture("canceled-running").runId;
 
-  it("감시 시간 안에 header가 오지 않으면 interrupted(stalled)와 보낸 cursor", async () => {
+  it("기본 header 대기 시간은 75초, body 무수신 감시 시간은 45초로 분리되어 있다", () => {
+    expect(RUN_CONNECT_HEADER_TIMEOUT_MS).toBe(75_000);
+    expect(RUN_STREAM_IDLE_TIMEOUT_MS).toBe(45_000);
+  });
+
+  it("header 대기 시간(75초) 안에 header가 오지 않으면 interrupted(stalled)와 보낸 cursor", async () => {
     vi.useFakeTimers();
     try {
       const fetchMock = hangingFetch();
@@ -231,7 +262,11 @@ describe("무수신 watchdog — 응답 header 대기 (#315)", () => {
         { lastEventId: cursor },
         collect(),
       );
-      await vi.advanceTimersByTimeAsync(RUN_STREAM_IDLE_TIMEOUT_MS - 1);
+      await vi.advanceTimersByTimeAsync(RUN_STREAM_IDLE_TIMEOUT_MS);
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(
+        RUN_CONNECT_HEADER_TIMEOUT_MS - RUN_STREAM_IDLE_TIMEOUT_MS - 1,
+      );
       expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(await ending).toEqual({
@@ -246,12 +281,154 @@ describe("무수신 watchdog — 응답 header 대기 (#315)", () => {
     }
   });
 
-  it("호출한 쪽 abort는 aborted이고 header 대기 timer를 남기지 않는다", async () => {
+  it("POST /api/conversations도 header 대기 시간(75초) 초과 시 interrupted(stalled)를 돌려준다", async () => {
     vi.useFakeTimers();
     try {
+      const fetchMock = hangingFetch();
       const client = createRunApiClient({
         baseUrl: BASE_URL,
-        fetch: hangingFetch() as typeof fetch,
+        fetch: fetchMock as typeof fetch,
+        auth: { getAccessToken: () => "access-1" },
+      });
+      const ending = client.streamConversation(
+        getRequestFixture("first-no-note").request,
+        collect(),
+      );
+      await vi.advanceTimersByTimeAsync(RUN_CONNECT_HEADER_TIMEOUT_MS - 1);
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await ending).toEqual({
+        reason: "interrupted",
+        cause: "stalled",
+        lastEventId: null,
+      });
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("콜드 스타트로 45초를 넘어 60초에 header가 오면 정상 수신하고, 이후 body 감시는 45초를 유지한다", async () => {
+    vi.useFakeTimers();
+    try {
+      const push = createPushResponse();
+      let resolveFetch!: (response: Response) => void;
+      const fetchMock = vi.fn(
+        (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Promise<Response>((resolve, reject) => {
+            resolveFetch = resolve;
+            init?.signal?.addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError")),
+            );
+          }),
+      );
+      const client = createRunApiClient({
+        baseUrl: BASE_URL,
+        fetch: fetchMock as typeof fetch,
+        auth: { getAccessToken: () => "access-1" },
+      });
+      const { frames, onFrame } = collect();
+      const onOpen = vi.fn();
+      const ending = client.streamConversation(
+        getRequestFixture("first-no-note").request,
+        { onFrame, onOpen },
+      );
+
+      // 45초(body idle)를 지나 60초까지 header를 기다려도 끊지 않는다.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+      expect(onOpen).not.toHaveBeenCalled();
+
+      // 60초에 200 SSE header 도착 + 첫 frame 전달
+      resolveFetch(push.response);
+      push.push(splitFirstBlock(stream.sse));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onOpen).toHaveBeenCalledOnce();
+      expect(frames).toEqual(stream.frames.slice(0, 1));
+
+      // header 수신 뒤 body 무수신 감시는 75초가 아니라 45초다.
+      await vi.advanceTimersByTimeAsync(RUN_STREAM_IDLE_TIMEOUT_MS - 1);
+      expect(push.isCanceled()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await ending).toEqual({
+        reason: "interrupted",
+        cause: "stalled",
+        lastEventId: toEventId(stream.runId, 1),
+      });
+      expect(push.isCanceled()).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("connectHeaderTimeoutMs와 streamIdleTimeoutMs는 서로 독립적으로 설정·해제(null)된다", async () => {
+    vi.useFakeTimers();
+    try {
+      // 1) header 감시 해제(null) + body 감시 유지
+      const push = createPushResponse();
+      let resolveFetch!: (response: Response) => void;
+      const clientNoHeaderTimeout = createRunApiClient({
+        baseUrl: BASE_URL,
+        fetch: vi.fn(
+          () =>
+            new Promise<Response>((resolve) => {
+              resolveFetch = resolve;
+            }),
+        ) as typeof fetch,
+        auth: { getAccessToken: () => "access-1" },
+        connectHeaderTimeoutMs: null,
+        streamIdleTimeoutMs: 5_000,
+      });
+      const ending1 = clientNoHeaderTimeout.streamRunEvents(
+        runId,
+        {},
+        collect(),
+      );
+      await vi.advanceTimersByTimeAsync(RUN_CONNECT_HEADER_TIMEOUT_MS * 2);
+      resolveFetch(push.response);
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(push.isCanceled()).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await ending1).toEqual({
+        reason: "interrupted",
+        cause: "stalled",
+        lastEventId: null,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+
+      // 2) body 감시 해제(null) + header 감시 유지
+      const fetchMock = hangingFetch();
+      const clientNoIdleTimeout = createRunApiClient({
+        baseUrl: BASE_URL,
+        fetch: fetchMock as typeof fetch,
+        auth: { getAccessToken: () => "access-1" },
+        connectHeaderTimeoutMs: 12_000,
+        streamIdleTimeoutMs: null,
+      });
+      const ending2 = clientNoIdleTimeout.streamRunEvents(runId, {}, collect());
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await ending2).toEqual({
+        reason: "interrupted",
+        cause: "stalled",
+        lastEventId: null,
+      });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("호출한 쪽 abort는 콜드 스타트 대기(45~75초 구간 포함) 중에도 즉시 aborted이고 timer를 남기지 않는다", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = hangingFetch();
+      const client = createRunApiClient({
+        baseUrl: BASE_URL,
+        fetch: fetchMock as typeof fetch,
         auth: { getAccessToken: () => "access-1" },
       });
       const controller = new AbortController();
@@ -260,9 +437,49 @@ describe("무수신 watchdog — 응답 header 대기 (#315)", () => {
         {},
         { ...collect(), signal: controller.signal },
       );
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
       controller.abort();
       expect(await ending).toEqual({ reason: "aborted", lastEventId: null });
+      expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("header timeout과 fetch resolve가 같은 tick에 겹쳐도 body를 닫고 interrupted(stalled)를 돌려준다", async () => {
+    vi.useFakeTimers();
+    try {
+      const push = createPushResponse();
+      const client = createRunApiClient({
+        baseUrl: BASE_URL,
+        fetch: vi.fn(
+          (_input: RequestInfo | URL, init?: RequestInit) =>
+            new Promise<Response>((resolve) => {
+              // abort 시 reject 대신 이미 도착한 response로 resolve하는 경합 시뮬레이션
+              init?.signal?.addEventListener("abort", () =>
+                resolve(push.response),
+              );
+            }),
+        ) as typeof fetch,
+        auth: { getAccessToken: () => "access-1" },
+        connectHeaderTimeoutMs: 5_000,
+      });
+      const onOpen = vi.fn();
+      const ending = client.streamRunEvents(
+        runId,
+        {},
+        { ...collect(), onOpen },
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await ending).toEqual({
+        reason: "interrupted",
+        cause: "stalled",
+        lastEventId: null,
+      });
+      expect(onOpen).not.toHaveBeenCalled();
+      expect(push.isCanceled()).toBe(true);
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

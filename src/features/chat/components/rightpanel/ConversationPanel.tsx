@@ -22,6 +22,7 @@ import { showErrorToast } from "@/shared/lib/toast";
 import {
   ACTIVE_RUN_INPUT_HINT,
   CANCELING_BUTTON_TEXT,
+  CONNECTING_INPUT_HINT,
   STOP_BUTTON_LABEL,
 } from "../../run/conversation_notice";
 import type { NoteConversation } from "../../run/useNoteConversation";
@@ -470,7 +471,10 @@ export const ConversationPanel = ({
             onStop: stop,
             label: STOP_BUTTON_LABEL,
             cancelingText: CANCELING_BUTTON_TEXT,
-            activeHint: ACTIVE_RUN_INPUT_HINT,
+            activeHint:
+              composer.phase === "connecting"
+                ? CONNECTING_INPUT_HINT
+                : ACTIVE_RUN_INPUT_HINT,
           }}
           isSendBlocked={blockedSeconds > 0 || composer.stalled}
           draftRestore={draftRestore}

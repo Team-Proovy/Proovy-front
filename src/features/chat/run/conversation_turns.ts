@@ -43,12 +43,13 @@ const toTurnUser = (input: RunSessionInput): TurnUser => ({
  * - 같은 runId면 assistant는 live run으로 그린다(Activity가 있고, 조회 뒤 진행·완료가 반영된다).
  * - 조회에 아직 없는 live run은 뒤에 붙이고, user는 화면이 보낸 입력(requestId)으로 그린다.
  * - `pending`은 `run.created` 전 전송이다. key를 requestId로 두어 접수되면 같은 자리(같은 key)가 live run이 된다.
+ *   재시도가 소진돼 멈춘(`stalled: true`) 경우에는 질문과 key만 유지하고 진행 중 assistant(스피너)는 그리지 않는다.
  */
 export const buildConversationTurns = (
   messages: readonly ConversationMessage[],
   liveRuns: readonly RunState[],
   inputs: SentInputs,
-  pending: { key: string; input: RunSessionInput } | null,
+  pending: { key: string; input: RunSessionInput; stalled?: boolean } | null,
 ): ConversationTurn[] => {
   const turns: ConversationTurn[] = [];
   const byRunId = new Map<Uuid, ConversationTurn>();
@@ -90,7 +91,7 @@ export const buildConversationTurns = (
       key: pending.key,
       runId: null,
       user: toTurnUser(pending.input),
-      assistant: { kind: "pending" },
+      assistant: pending.stalled ? null : { kind: "pending" },
     });
 
   return turns;

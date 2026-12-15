@@ -29,6 +29,7 @@ import type {
 import {
   REFILL_QUESTION_BUTTON,
   RUN_CANCELED_TITLE,
+  RUN_CONNECTING_TEXT,
   RUN_FAILED_TITLE,
   RUN_PENDING_TEXT,
   RUN_RECOVERABLE_HINT,
@@ -69,14 +70,14 @@ const UserBubble = ({ user }: { user: TurnUser }) => {
   );
 };
 
-const PendingLine = () => (
+const PendingLine = ({ text = RUN_PENDING_TEXT }: { text?: string }) => (
   <div className="flex items-center gap-[8px] text-[14px] leading-[20px] text-[#6B7280]">
     <LoaderCircle
       aria-hidden="true"
       size={16}
       className="animate-spin motion-reduce:animate-none"
     />
-    <span>{RUN_PENDING_TEXT}</span>
+    <span>{text}</span>
   </div>
 );
 
@@ -239,7 +240,7 @@ const AssistantBody = ({
   if (assistant.kind === "pending")
     return (
       <div className="flex min-w-0 flex-1 flex-col">
-        <PendingLine />
+        <PendingLine text={RUN_CONNECTING_TEXT} />
       </div>
     );
 

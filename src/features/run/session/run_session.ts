@@ -46,8 +46,8 @@ export type RunSessionInput = Omit<ConversationQuestionInput, "noteId">;
 
 /**
  * - `idle`: 연결 없음 (아직 run이 없거나 terminal, 또는 접수 거부)
- * - `connecting`: POST·GET /events 요청을 보냈고 SSE 응답 전
- * - `streaming`: SSE 수신 중
+ * - `connecting`: POST 접수(`run.created`) 대기 중이거나 GET /events SSE 응답 전
+ * - `streaming`: 접수된 run의 SSE 수신 중 (`send`는 `run.created` 뒤, `events`는 SSE 응답 직후)
  * - `backoff`: terminal 없이 끊겨 재접속을 기다리는 중 (`reconnect` 참고)
  * - `stopped`: 재접속하지 않는다 (`problem` 참고: not_found·unauthorized·reconnect_exhausted·stream_rejected·unexpected)
  */
@@ -326,7 +326,12 @@ export const createRunSession = ({
 
       const options: RunStreamOptions = {
         signal,
-        onOpen: () => update({ connection: "streaming", reconnect: null }),
+        onOpen: () => {
+          // 초기 POST는 SSE header만으로 접수 완료(`streaming`)로 표시하지 않는다(`run.created` 수신 시 전환).
+          // 이미 식별된 run의 GET /events 재접속·복원은 SSE header 직후 `streaming`으로 전환한다.
+          if (target.kind === "events")
+            update({ connection: "streaming", reconnect: null });
+        },
         onFrame: (frame: BrowserFrame) => {
           const run = runReducer(snapshot.run, { type: "frame", frame });
           if (run === snapshot.run) return; // 겹친 replay·같은 event id 재전달
@@ -335,7 +340,11 @@ export const createRunSession = ({
           update({
             run,
             noteId: snapshot.noteId ?? run.identity.noteId,
-            ...(accepted && { draft: null }),
+            ...(accepted && {
+              connection: "streaming",
+              reconnect: null,
+              draft: null,
+            }),
           });
           // run.created를 받았으면 이 전송은 접수됐다. 이후 재접속은 같은 run의 GET /events다.
           if (target.kind === "send" && run.runId !== null)
